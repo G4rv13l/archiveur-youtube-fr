@@ -30,7 +30,7 @@ Les sous-titres générés automatiquement par YouTube sont ignorés.
 
 ## Installation
 
-1. Téléchargez le projet (bouton **Code** puis **Download ZIP**) et décompressez-le à son emplacement définitif, par exemple `Documents\ArchiveurYouTubeFR`.
+1. Téléchargez le fichier zip de la dernière version dans Releases et décompressez-le à son emplacement définitif, par exemple `Documents\ArchiveurYouTubeFR`.
 2. Double-cliquez sur `installer.bat`. Il installe Python 3.12, ffmpeg, Deno, yt-dlp, faster-whisper et Claude Code, puis crée un raccourci sur le bureau.
 3. À la fin, Claude Code s'ouvre : connectez-vous à votre compte Claude, puis tapez `/exit`.
 
