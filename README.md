@@ -2,7 +2,8 @@
 
 Outil Windows qui transforme une vidéo YouTube en archive personnelle sous-titrée en français : il suffit de coller le lien.
 
-![Aperçu de la fenêtre](docs/apercu.png)
+<img width="952" height="560" alt="image" src="https://github.com/user-attachments/assets/c4ca05ed-6e79-41dd-9cbb-8a210f176cb8" />
+
 
 ## Ce que fait l'outil
 
