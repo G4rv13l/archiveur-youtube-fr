@@ -679,12 +679,11 @@ class MainWindow(FluentWindow):
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
-        self.setMinimumSize(780, 600)
         geo = self.cfg.get("geometry")
         if not (geo and self.restoreGeometry(QByteArray.fromBase64(geo.encode()))):
-            self.resize(1000, 780)
             screen = QApplication.primaryScreen().availableGeometry()
             self.move(screen.center() - self.rect().center())
+        self.setFixedSize(1000, 780)
 
         self.tray = QSystemTrayIcon(app_icon(), self)
         self.tray.setToolTip(APP_NAME)
@@ -780,6 +779,8 @@ class MainWindow(FluentWindow):
         bar = getattr(InfoBar, kind)(title, content, orient=Qt.Vertical if len(content) > 70 else Qt.Horizontal,
                                      isClosable=True, duration=duration, position=InfoBarPosition.BOTTOM_RIGHT,
                                      parent=self)
+        bar.setMaximumWidth(self.width() - 32)
+        bar.contentLabel.setWordWrap(True)
         for w in widgets:
             bar.addWidget(w)
         return bar
