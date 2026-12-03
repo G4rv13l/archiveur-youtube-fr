@@ -1128,12 +1128,12 @@ class MainWindow(FluentWindow):
             self.last_result = data
             entry = core.history_entry(data["folder"], data["video"], data["title"])
             self.history.set_items(core.add_to_history(entry))
-            play = PushButton(FIF.PLAY, "Lire la vidéo")
-            folder = PushButton(FIF.FOLDER, "Ouvrir le dossier")
-            play.clicked.connect(lambda: open_path(data["video"]))
-            folder.clicked.connect(lambda: open_path(data["folder"]))
-            self.info("success", "Archivage terminé", data["title"], -1, (play, folder))
             self.notify("Archivage terminé", f"{data['title']}\nCliquez pour ouvrir le dossier.")
+            box = MessageBox("Archivage terminé", data["title"], self)
+            box.yesButton.setText("Ouvrir le dossier")
+            box.cancelButton.setText("Fermer")
+            if box.exec():
+                open_path(data["folder"])
         else:
             self._set_bar(0)
             h.bar.hide()
