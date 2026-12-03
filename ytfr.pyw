@@ -934,19 +934,49 @@ def _flash_taskbar(root):
         pass
 
 
+def _dark_title_bar(root, dark):
+    """Accorde la barre de titre Windows au thème de la fenêtre."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        value = ctypes.c_int(int(dark))
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), ctypes.sizeof(value))
+    except Exception:
+        pass
+
+
+LIGHT = {
+    "bg": "#F7F6F3", "field": "white", "ink": "#1F2A37", "muted": "#5B6470", "line": "#E3DED4",
+    "accent": "#9C6B30", "ok": "#2E6B3F", "err": "#A33A2A", "trough": "#E6E2DA",
+    "btn_active": "#EEEBE7", "btn_pressed": "#BAB5AB", "btn_disabled": "#DCDAD5",
+    "edge_light": "#EEEBE7", "edge_dark": "#CFCDC8", "border": "#9E9A91",
+    "text_disabled": "#9A9FA7", "link_disabled": "#B9B4AA",
+    "start_disabled": "#D8CBB8", "start_text_disabled": "#F4EFE7",
+}
+DARK = {
+    "bg": "#1B1E23", "field": "#262A31", "ink": "#E6E3DC", "muted": "#A3A9B2", "line": "#414750",
+    "accent": "#D09A55", "ok": "#7CC08F", "err": "#EC8F80", "trough": "#31363E",
+    "btn_active": "#363C45", "btn_pressed": "#414750", "btn_disabled": "#1F2328",
+    "edge_light": "#31363E", "edge_dark": "#31363E", "border": "#5B6470",
+    "text_disabled": "#7B828C", "link_disabled": "#5B6470",
+    "start_disabled": "#4A3D2C", "start_text_disabled": "#A39782",
+}
+
+
 def main_gui():
     _enable_high_dpi()
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
     from tkinter.scrolledtext import ScrolledText
 
-    INK, GRAPHITE, BRONZE, BG = "#1F2A37", "#5B6470", "#9C6B30", "#F7F6F3"
-    OK_GREEN, ERR_RED, LINE = "#2E6B3F", "#A33A2A", "#E3DED4"
+    BRONZE = "#9C6B30"
     cfg = load_config()
+    colors = dict(DARK if cfg.get("dark") else LIGHT)
 
     root = tk.Tk()
     root.title(APP_NAME)
-    root.configure(bg=BG)
     scale = root.winfo_fpixels("1i") / 96
     root.minsize(int(620 * scale), int(300 * scale))
     width = int(cfg.get("width", 760 * scale))
@@ -959,40 +989,61 @@ def main_gui():
 
     style = ttk.Style(root)
     style.theme_use("clam")
-    style.configure(".", background=BG, foreground=INK, font=("Segoe UI", 10))
-    style.configure("TEntry", fieldbackground="white", padding=5, bordercolor=LINE, lightcolor=LINE)
-    style.map("TEntry", bordercolor=[("focus", BRONZE)], lightcolor=[("focus", BRONZE)],
-              fieldbackground=[("readonly", "white")])
-    style.configure("Muted.TLabel", foreground=GRAPHITE)
-    style.map("TCheckbutton", background=[("disabled", BG), ("active", BG)],
-              foreground=[("disabled", "#9A9FA7")])
-    style.configure("Small.TLabel", foreground=GRAPHITE, font=("Segoe UI", 9))
-    style.configure("Ok.TLabel", foreground=OK_GREEN, font=("Segoe UI", 9))
-    style.configure("Err.TLabel", foreground=ERR_RED, font=("Segoe UI", 9))
-    style.configure("Title.TLabel", font=("Segoe UI Semibold", 16))
-    style.configure("Section.TLabel", font=("Segoe UI Semibold", 10))
-    style.configure("Accent.TButton", background=BRONZE, foreground="white",
-                    font=("Segoe UI Semibold", 10), padding=(18, 7), borderwidth=0, focuscolor="white")
-    style.map("Accent.TButton", background=[("disabled", "#D8CBB8"), ("pressed", "#7A5424"), ("active", "#86592A")],
-              foreground=[("disabled", "#F4EFE7")])
-    style.configure("TButton", padding=(12, 5), bordercolor=LINE)
-    style.configure("Link.TButton", background=BG, foreground=GRAPHITE, borderwidth=0, padding=(2, 2),
-                    font=("Segoe UI", 9, "underline"))
-    style.map("Link.TButton", background=[("active", BG)], foreground=[("active", BRONZE), ("disabled", "#B9B4AA")])
-    style.configure("Bronze.Horizontal.TProgressbar", background=BRONZE, troughcolor="#E6E2DA",
-                    bordercolor=BG, lightcolor=BRONZE, darkcolor=BRONZE, thickness=8)
-    style.configure("Banner.TFrame", background="white", relief="solid", borderwidth=1)
-    style.configure("Banner.TLabel", background="white")
-    style.configure("BannerOk.TLabel", background="white", foreground=OK_GREEN, font=("Segoe UI Semibold", 10))
-    style.configure("BannerErr.TLabel", background="white", foreground=ERR_RED, font=("Segoe UI Semibold", 10))
-    style.configure("Banner.TButton", padding=(10, 4))
+
+    def apply_styles():
+        c = colors
+        root.configure(bg=c["bg"])
+        style.configure(".", background=c["bg"], foreground=c["ink"], font=("Segoe UI", 10),
+                        bordercolor=c["border"], lightcolor=c["edge_light"], darkcolor=c["edge_dark"])
+        style.configure("TEntry", fieldbackground=c["field"], insertcolor=c["ink"], padding=5,
+                        bordercolor=c["line"], lightcolor=c["line"])
+        style.map("TEntry", bordercolor=[("focus", c["accent"])], lightcolor=[("focus", c["accent"])],
+                  fieldbackground=[("readonly", c["field"])])
+        style.configure("Muted.TLabel", foreground=c["muted"])
+        style.configure("TCheckbutton", indicatorbackground=c["field"], indicatorforeground=c["ink"])
+        style.map("TCheckbutton", background=[("disabled", c["bg"]), ("active", c["bg"])],
+                  foreground=[("disabled", c["text_disabled"])],
+                  indicatorbackground=[("disabled", c["btn_disabled"]), ("pressed", c["btn_disabled"])])
+        style.configure("Small.TLabel", foreground=c["muted"], font=("Segoe UI", 9))
+        style.configure("Ok.TLabel", foreground=c["ok"], font=("Segoe UI", 9))
+        style.configure("Err.TLabel", foreground=c["err"], font=("Segoe UI", 9))
+        style.configure("Title.TLabel", font=("Segoe UI Semibold", 16))
+        style.configure("Section.TLabel", font=("Segoe UI Semibold", 10))
+        style.configure("TButton", padding=(12, 5), bordercolor=c["line"])
+        style.map("TButton", background=[("disabled", c["btn_disabled"]), ("pressed", c["btn_pressed"]),
+                                         ("active", c["btn_active"])],
+                  foreground=[("disabled", c["text_disabled"])],
+                  lightcolor=[("pressed", c["btn_pressed"])], darkcolor=[("pressed", c["btn_pressed"])])
+        style.configure("Accent.TButton", background=BRONZE, foreground="white",
+                        font=("Segoe UI Semibold", 10), padding=(18, 7), borderwidth=0, focuscolor="white")
+        style.map("Accent.TButton", background=[("disabled", c["start_disabled"]), ("pressed", "#7A5424"),
+                                                ("active", "#86592A")],
+                  foreground=[("disabled", c["start_text_disabled"])])
+        style.configure("Link.TButton", background=c["bg"], foreground=c["muted"], borderwidth=0, padding=(2, 2),
+                        font=("Segoe UI", 9, "underline"))
+        style.map("Link.TButton", background=[("active", c["bg"])],
+                  foreground=[("active", c["accent"]), ("disabled", c["link_disabled"])])
+        style.configure("Bronze.Horizontal.TProgressbar", background=BRONZE, troughcolor=c["trough"],
+                        bordercolor=c["bg"], lightcolor=BRONZE, darkcolor=BRONZE, thickness=8)
+        style.configure("TScrollbar", background=c["btn_active"], troughcolor=c["field"],
+                        bordercolor=c["line"], arrowcolor=c["muted"])
+        style.map("TScrollbar", background=[("disabled", c["field"]), ("active", c["btn_pressed"])])
+        style.configure("Banner.TFrame", background=c["field"], relief="solid", borderwidth=1)
+        style.configure("Banner.TLabel", background=c["field"])
+        style.configure("BannerOk.TLabel", background=c["field"], foreground=c["ok"], font=("Segoe UI Semibold", 10))
+        style.configure("BannerErr.TLabel", background=c["field"], foreground=c["err"], font=("Segoe UI Semibold", 10))
+        style.configure("Banner.TButton", padding=(10, 4))
+
+    apply_styles()
 
     frm = ttk.Frame(root, padding=(22, 18, 22, 14))
     frm.pack(fill="both", expand=True)
     frm.columnconfigure(0, weight=1)
 
     # --- en-tête
-    ttk.Label(frm, text=APP_NAME, style="Title.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
+    ttk.Label(frm, text=APP_NAME, style="Title.TLabel").grid(row=0, column=0, sticky="w")
+    theme_btn = ttk.Button(frm, style="Link.TButton")
+    theme_btn.grid(row=0, column=1, columnspan=2, sticky="e")
     ttk.Label(frm, text="Vidéo YouTube archivée en H.264, sous-titres français et anglais intégrés",
               style="Muted.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 14))
 
@@ -1001,9 +1052,11 @@ def main_gui():
     PLACEHOLDER = "https://www.youtube.com/watch?v=..."
     url_var = tk.StringVar()
     url_entry = ttk.Entry(frm, textvariable=url_var)
-    url_entry.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+    url_entry.grid(row=3, column=0, sticky="ew", pady=(3, 0))
     paste_btn = ttk.Button(frm, text="Coller")
-    paste_btn.grid(row=3, column=2, padx=(8, 0), pady=(3, 0))
+    paste_btn.grid(row=3, column=1, padx=(8, 0), pady=(3, 0))
+    clear_url_btn = ttk.Button(frm, text="Effacer")
+    clear_url_btn.grid(row=3, column=2, padx=(8, 0), pady=(3, 0))
     url_hint = ttk.Label(frm, text="Collez le lien d'une vidéo YouTube (Ctrl+V).", style="Small.TLabel")
     url_hint.grid(row=4, column=0, columnspan=3, sticky="w", pady=(3, 10))
     placeholder_on = {"v": False}
@@ -1018,7 +1071,7 @@ def main_gui():
         if placeholder_on["v"]:
             placeholder_on["v"] = False
             url_var.set("")
-            url_entry.configure(foreground=INK)
+            url_entry.configure(foreground=colors["ink"])
 
     def current_url():
         return "" if placeholder_on["v"] else url_var.get().strip()
@@ -1078,12 +1131,17 @@ def main_gui():
     footer.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(12, 0))
     details_btn = ttk.Button(footer, text="Afficher les détails", style="Link.TButton")
     details_btn.pack(side="left")
+    clear_log_btn = ttk.Button(footer, text="Effacer les détails", style="Link.TButton")
     upd_btn = ttk.Button(footer, text="Rechercher les mises à jour", style="Link.TButton")
     upd_btn.pack(side="right")
 
-    logbox = ScrolledText(frm, height=10, font=("Consolas", 9), bg="white", fg=INK, relief="flat",
-                          borderwidth=1, highlightthickness=1, highlightbackground=LINE,
-                          state="disabled", wrap="word")
+    logbox = ScrolledText(frm, height=10, font=("Consolas", 9), relief="flat",
+                          borderwidth=1, highlightthickness=1, state="disabled", wrap="word")
+    # la barre de défilement native de Windows ignore les couleurs du thème
+    log_scroll = ttk.Scrollbar(logbox.frame, command=logbox.yview)
+    log_scroll.pack(side="right", fill="y", before=logbox.vbar)
+    logbox.vbar.pack_forget()
+    logbox.configure(yscrollcommand=log_scroll.set)
     logbox.grid(row=12, column=0, columnspan=3, sticky="nsew", pady=(6, 0))
     logbox.grid_remove()
 
@@ -1111,6 +1169,27 @@ def main_gui():
         except Exception:
             pass
 
+    def clear_log():
+        """Vide l'affichage ; le fichier journal.txt est conservé."""
+        logbox.configure(state="normal")
+        logbox.delete("1.0", "end")
+        logbox.configure(state="disabled")
+
+    def apply_theme():
+        apply_styles()
+        logbox.configure(bg=colors["field"], fg=colors["ink"],
+                         highlightbackground=colors["line"], highlightcolor=colors["line"])
+        if not placeholder_on["v"]:
+            url_entry.configure(foreground=colors["ink"])
+        theme_btn.configure(text="Mode clair" if cfg.get("dark") else "Mode sombre")
+        _dark_title_bar(root, bool(cfg.get("dark")))
+
+    def toggle_theme():
+        cfg["dark"] = not cfg.get("dark")
+        colors.update(DARK if cfg["dark"] else LIGHT)
+        apply_theme()
+        save_config(cfg)
+
     def fit_height():
         root.update_idletasks()
         h = root.winfo_reqheight()
@@ -1124,10 +1203,12 @@ def main_gui():
             logbox.grid()
             frm.rowconfigure(12, weight=1)
             details_btn.configure(text="Masquer les détails")
+            clear_log_btn.pack(side="left", padx=(12, 0))
         else:
             logbox.grid_remove()
             frm.rowconfigure(12, weight=0)
             details_btn.configure(text="Afficher les détails")
+            clear_log_btn.pack_forget()
         fit_height()
 
     def show_banner(kind, title, msg="", buttons=()):
@@ -1160,7 +1241,7 @@ def main_gui():
         state["busy"] = busy
         state["running"] = running
         lock = "disabled" if running else "normal"
-        for w in (url_entry, paste_btn, browse_btn):
+        for w in (url_entry, paste_btn, clear_url_btn, browse_btn):
             w.configure(state=lock)
         upd_btn.configure(state="disabled" if busy else "normal")
         gpu_ok = bool(state["gpu"] and state["gpu"].get("ok"))
@@ -1193,6 +1274,12 @@ def main_gui():
         validate()
         if is_youtube_url(text):
             start_btn.focus_set()
+
+    def clear_url():
+        state["clip_seen"] = clipboard_text()   # évite que le lien effacé soit aussitôt reproposé
+        hide_placeholder()
+        url_var.set("")
+        url_entry.focus_set()
 
     def autofill(_=None):
         """Si le champ est vide et qu'un lien YouTube est dans le presse-papiers, le propose directement."""
@@ -1399,7 +1486,9 @@ def main_gui():
             close_now()
 
     # ---------- liaisons
+    theme_btn.configure(command=toggle_theme)
     paste_btn.configure(command=paste)
+    clear_url_btn.configure(command=clear_url)
     browse_btn.configure(command=browse)
     open_root_btn.configure(command=open_root)
     start_btn.configure(command=start)
@@ -1407,6 +1496,7 @@ def main_gui():
     play_btn.configure(command=lambda: open_path(state["video"]))
     folder_btn.configure(command=lambda: open_path(state["folder"]))
     details_btn.configure(command=lambda: set_details(not state["details"]))
+    clear_log_btn.configure(command=clear_log)
     upd_btn.configure(command=lambda: updates(force=True))
     url_var.trace_add("write", validate)
     url_entry.bind("<FocusIn>", hide_placeholder)
@@ -1426,6 +1516,7 @@ def main_gui():
     show_placeholder()
     poll()
     fit_height()
+    apply_theme()
     updates(force=False)   # n'agit que si la dernière vérification est assez ancienne
     root.mainloop()
 
