@@ -636,8 +636,8 @@ class SettingsPage(ScrollArea):
                                           f"({core.CLAUDE_MODEL}) · transcription par Whisper", self.g_about)
         self.g_about.addSettingCard(self.about_card)
 
-        self.layout_.setSpacing(28)
-        self.layout_.setContentsMargins(36, 10, 36, 24)
+        self.layout_.setSpacing(22)
+        self.layout_.setContentsMargins(36, 10, 36, 8)
         for g in (self.g_archive, self.g_whisper, self.g_look, self.g_upd, self.g_about):
             self.layout_.addWidget(g)
 
