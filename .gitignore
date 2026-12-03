@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+# créé par installer.ps1 sur chaque poste
+python.txt
