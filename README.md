@@ -31,15 +31,26 @@ Les sous-titres générés automatiquement par YouTube sont ignorés.
 ## Installation
 
 1. Téléchargez le fichier zip de la dernière version dans Releases et décompressez-le à son emplacement définitif, par exemple `Documents\ArchiveurYouTubeFR`.
-2. Double-cliquez sur `installer.bat`. Il installe Python 3.12, ffmpeg, Deno, yt-dlp, faster-whisper et Claude Code, puis crée un raccourci sur le bureau.
+2. Double-cliquez sur `installer.bat`. Il installe Python 3.12, ffmpeg, Deno, yt-dlp, faster-whisper, l'interface (PySide6) et Claude Code, puis crée un raccourci sur le bureau.
 3. À la fin, Claude Code s'ouvre : connectez-vous à votre compte Claude, puis tapez `/exit`.
+
+Mise à jour depuis la version 1 : décompressez la nouvelle version au même endroit, puis relancez `installer.bat` pour ajouter l'interface. Les réglages sont repris.
 
 ## Utilisation
 
 1. Copiez le lien de la vidéo YouTube.
-2. Ouvrez le raccourci « Archiveur YouTube FR » : le lien est repris automatiquement depuis le presse-papiers.
-3. Appuyez sur **Entrée** (ou « Lancer l'archivage »). **Échap** annule et supprime les fichiers incomplets.
-4. À la fin : « Lire la vidéo » ou « Ouvrir le dossier ».
+2. Ouvrez le raccourci « Archiveur YouTube FR » : le lien est repris automatiquement depuis le presse-papiers. Vous pouvez aussi le coller ou le glisser depuis le navigateur.
+3. Un aperçu s'affiche (miniature, titre, chaîne, durée). Appuyez sur **Entrée** ou « Lancer l'archivage ».
+4. Les étapes s'affichent au fur et à mesure. **Échap** ou « Annuler » arrête l'archivage et supprime les fichiers incomplets.
+5. À la fin, une notification Windows apparaît, avec « Lire la vidéo » et « Ouvrir le dossier » dans la fenêtre.
+
+Pendant un archivage, d'autres liens peuvent être ajoutés : ils rejoignent la **file d'attente** et sont traités l'un après l'autre. Chaque vidéo en attente peut être retirée.
+
+La fenêtre compte trois pages :
+
+- **Archiver** : lien, aperçu, avancement, file d'attente et journal (« Afficher les détails »).
+- **Historique** : les vidéos déjà archivées, avec recherche et accès direct au fichier ou au dossier. Au premier lancement, les archives présentes dans le dossier d'archivage y sont reprises.
+- **Paramètres** : dossier d'archivage, carte graphique, thème (clair, sombre ou comme Windows), mises à jour et version.
 
 ## Carte graphique
 
@@ -56,19 +67,20 @@ La transcription sur carte graphique tourne dans un processus séparé : en cas 
 ## Mises à jour
 
 - yt-dlp est vérifié une fois par jour, ffmpeg et Deno une fois par semaine, au lancement.
-- Le lien « Rechercher les mises à jour » force une vérification, utile si YouTube refuse un téléchargement.
+- « Rechercher » dans **Paramètres › Mises à jour** force une vérification, utile si YouTube refuse un téléchargement.
 - Claude Code se met à jour tout seul.
 
 ## Dépannage
 
 | Symptôme | Solution |
 |---|---|
-| YouTube refuse le téléchargement | « Rechercher les mises à jour », puis réessayer |
+| YouTube refuse le téléchargement | **Paramètres › Mises à jour › Rechercher**, puis réessayer |
+| Message « PySide6 » au lancement | Relancer `installer.bat` |
 | Erreur de connexion à Claude | Ouvrir un terminal, taper `claude` et se reconnecter |
 | Erreur de certificat avec winget | Déjà contournée : l'installateur n'utilise que la source `winget` |
 | Pistes de sous-titres en double dans VLC | Ne pas placer de fichiers `.srt` à côté du `.mp4` |
 
-Journal des opérations : `%APPDATA%\ArchiveurYouTubeFR\journal.txt`
+Journal des opérations : `%APPDATA%\ArchiveurYouTubeFR\journal.txt` (aussi accessible depuis **Paramètres › À propos**). L'historique est enregistré dans `historique.json`, au même endroit.
 
 ## Usage responsable
 
@@ -76,7 +88,17 @@ Cet outil est destiné à l'archivage **privé**, par exemple pour rendre une vi
 
 ## Composants utilisés
 
-[yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [Deno](https://deno.com), [Claude Code](https://www.anthropic.com/claude-code). Ces composants sont installés depuis leurs sources officielles et ne sont pas redistribués ici.
+[yt-dlp](https://github.com/yt-dlp/yt-dlp), [PySide6](https://doc.qt.io/qtforpython-6/), [PySide6-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets/tree/PySide6), [FFmpeg](https://ffmpeg.org), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [Deno](https://deno.com), [Claude Code](https://www.anthropic.com/claude-code). Ces composants sont installés depuis leurs sources officielles et ne sont pas redistribués ici.
+
+## Organisation du code
+
+| Fichier | Rôle |
+|---|---|
+| `ytfr.pyw` | Point d'entrée (raccourci du bureau) |
+| `ytfr_core.py` | Moteur d'archivage, indépendant de l'interface |
+| `ytfr_gui.py` | Interface Fluent (PySide6 + PySide6-Fluent-Widgets) |
+
+L'archive d'une version doit contenir ces trois fichiers, en plus de `installer.bat`, `installer.ps1`, `mettre-a-jour-yt-dlp.bat`, `README.md` et `LICENSE`.
 
 ## Licence
 

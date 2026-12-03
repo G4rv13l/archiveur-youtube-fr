@@ -60,11 +60,18 @@ Install-Winget "DenoLand.Deno" "Deno (moteur JavaScript requis par yt-dlp)"
 Refresh-Path
 
 # ---- Paquets Python
-Write-Host "`n>> Paquets Python (yt-dlp, faster-whisper)" -ForegroundColor Yellow
+Write-Host "`n>> Paquets Python (yt-dlp, faster-whisper, interface PySide6)" -ForegroundColor Yellow
 & $py -m pip install --upgrade pip
 # ctranslate2 et cuDNN doivent rester appariés : ctranslate2 4.9.1 embarque cuDNN 9.10.2.21
 & $py -m pip install --upgrade "yt-dlp[default]" faster-whisper "ctranslate2==4.9.1"
 if ($LASTEXITCODE -ne 0) { Stop-Install "l'installation des paquets Python a échoué (voir les messages ci-dessus)." }
+# Interface : seul PySide6-Essentials est utile. PySide6-Fluent-Widgets réclame le PySide6 complet
+# (WebEngine, Addons : environ 460 Mo de plus), d'où l'installation sans dépendances automatiques.
+& $py -m pip install --upgrade "PySide6-Essentials==6.12.*" darkdetect pywin32
+if ($LASTEXITCODE -eq 0) {
+    & $py -m pip install --upgrade --no-deps "PySide6-Fluent-Widgets==1.11.*" "PySideSix-Frameless-Window==0.8.*"
+}
+if ($LASTEXITCODE -ne 0) { Stop-Install "l'installation de l'interface (PySide6) a échoué (voir les messages ci-dessus)." }
 
 $vram = 0
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
@@ -114,7 +121,7 @@ foreach ($c in "ffmpeg","ffprobe","deno","claude") {
     if (Get-Command $c -ErrorAction SilentlyContinue) { Write-Host "  OK        $c" -ForegroundColor Green }
     else { Write-Host "  MANQUANT  $c" -ForegroundColor Red; $ok = $false }
 }
-foreach ($m in "yt_dlp","faster_whisper") {
+foreach ($m in "yt_dlp","faster_whisper","PySide6","qfluentwidgets") {
     & $py -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('$m') else 1)"
     if ($LASTEXITCODE -eq 0) { Write-Host "  OK        $m" -ForegroundColor Green }
     else { Write-Host "  MANQUANT  $m" -ForegroundColor Red; $ok = $false }
