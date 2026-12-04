@@ -1,0 +1,57 @@
+# Surveille les releases de yt-dlp. Quand une version stable est publiée depuis au moins 7 jours,
+# vérifie le SHA-256 de yt-dlp.exe contre SHA2-256SUMS et ouvre une pull request modifiant deps.json.
+# Une fois la pull request fusionnée, les installations la reçoivent par la vérification quotidienne.
+name: Mise à jour de yt-dlp
+
+on:
+  schedule:
+    - cron: "23 6 * * *"      # chaque jour à 6 h 23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: maj-yt-dlp
+  cancel-in-progress: false
+
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          ref: main
+
+      - name: Rechercher une version publiée depuis au moins 7 jours
+        id: maj
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/update_ytdlp_pin.py
+
+      - name: Ouvrir une pull request
+        if: steps.maj.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.maj.outputs.version }}
+        run: |
+          branch="maj/yt-dlp-$VERSION"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "La branche $branch existe déjà : pull request déjà proposée."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add deps.json
+          git commit -m "yt-dlp $VERSION"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "yt-dlp $VERSION" \
+            --body "Version stable publiée depuis au moins 7 jours. SHA-256 de \`yt-dlp.exe\` vérifié contre \`SHA2-256SUMS\` de la release et contre l'empreinte GitHub. Seule l'entrée yt-dlp de \`deps.json\` change.
+
+          Avant de fusionner : lancer \`scripts\\install-deps.ps1\` puis un archivage de test.
+
+          Release : https://github.com/yt-dlp/yt-dlp/releases/tag/$VERSION"

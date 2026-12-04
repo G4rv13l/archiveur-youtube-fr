@@ -38,6 +38,9 @@ Ces règles s'appliquent à toute modification :
 - **Mises à jour des outils** : uniquement par `ytfr_deps.check_for_updates()` (deps.json de la branche main,
   une fois par jour au plus, désactivable dans Paramètres). Elle ne lève jamais d'exception et ne tourne jamais
   pendant qu'un outil est utilisé (`ytfr_deps.GATE`) : tout appel à un outil de `bin` passe par `GATE.use()`.
+- **Veille yt-dlp** : `.github/workflows/maj-yt-dlp.yml` (chaque jour) lance `scripts/update_ytdlp_pin.py`, qui retient
+  la version stable publiée depuis au moins 7 jours, vérifie le SHA-256 contre `SHA2-256SUMS` et l'empreinte GitHub,
+  puis ouvre une pull request modifiant seulement l'entrée yt-dlp de `deps.json`. Actions épinglées par SHA de commit.
 - **Processus Python enfants** : lancés avec `-I` et `ytfr_deps.python_env()` (ni `PYTHONPATH` ni site-packages
   de l'utilisateur). Le raccourci lance `venv\Scripts\pythonw.exe -I app\ytfr.pyw`.
 - **Prérequis de l'utilisateur** : Claude Code, installé par l'utilisateur lui-même ; l'outil le cherche dans
