@@ -4,7 +4,7 @@ Archiveur YouTube FR : emplacements et mise à jour des outils externes.
 
 Tout ce que l'outil installe vit dans %LOCALAPPDATA%\\ArchiveurYouTubeFR :
   bin\\       yt-dlp.exe, deno.exe, ffmpeg.exe, ffprobe.exe, uv.exe, versions.json
-  cache\\     caches de yt-dlp, Deno, uv et des modèles Whisper
+  cache\\     caches de yt-dlp, Deno et uv ; modèles Whisper dans cache\\whisper\\<modèle>
   python\\    Python géré par uv (jamais inscrit dans le registre ni ajouté au PATH)
   venv\\      environnement Python de l'outil
   app\\       code de l'outil
@@ -15,16 +15,23 @@ des mises à jour lit le deps.json de la branche main du dépôt au plus une foi
 jour, ne télécharge que les composants modifiés, vérifie leur SHA-256, prépare un
 nouveau dossier bin complet puis le substitue à l'ancien d'un seul coup.
 Elle ne lève jamais d'exception : en cas d'échec, les outils en place restent utilisés.
+
+Les modèles Whisper sont eux aussi décrits par deps.json (section « models » : dépôt Hugging Face,
+commit, taille et SHA-256 de chaque fichier). ensure_model() les télécharge par une seule connexion,
+reprend au point d'arrêt (même d'un lancement à l'autre), se reconnecte si le débit s'effondre et
+vérifie chaque fichier avant de l'utiliser.
 """
 
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 import zipfile
@@ -38,6 +45,8 @@ FFMPEG = BIN / "ffmpeg.exe"
 FFPROBE = BIN / "ffprobe.exe"
 DENO = BIN / "deno.exe"
 VERSIONS_FILE = BIN / "versions.json"
+WHISPER_DIR = CACHE / "whisper"
+LOCAL_MANIFEST = Path(__file__).resolve().parent / "deps.json"     # deps.json livré avec l'outil
 CHECK_FILE = APP_DIR / "derniere-verification-maj.txt"
 
 MANIFEST_URL = "https://raw.githubusercontent.com/G4rv13l/archiveur-youtube-fr/main/deps.json"
@@ -324,6 +333,195 @@ def check_for_updates(log, force=False):
     except Exception as e:     # hors ligne, manifeste invalide, fichier verrouillé... : on garde l'existant
         log(f"Vérification des mises à jour impossible, les outils actuels restent utilisés ({e}).")
         return False
+
+
+# ---------------------------------------------------------------- modèles Whisper
+MODEL_URL_PREFIX = "https://huggingface.co/"
+MODEL_CHUNK = 1 << 20            # lecture par blocs de 1 Mo
+MODEL_READ_TIMEOUT = 30          # secondes sans aucune donnée : nouvelle connexion
+MODEL_SLOW_WINDOW = 20           # secondes d'observation du débit
+MODEL_SLOW_RATE = 256 * 1024     # sous 256 Ko/s sur cette fenêtre : nouvelle connexion (souvent plus rapide)
+MODEL_MAX_IDLE = 300             # 5 minutes sans aucune donnée reçue : abandon
+MODEL_MARKER = ".verifie"        # contient le commit du modèle une fois tous les fichiers vérifiés
+_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+_REV_RE = re.compile(r"^[0-9a-f]{40}$")
+_FILE_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
+
+
+class ModelDownloadError(Exception):
+    """Téléchargement ou vérification d'un modèle impossible (message lisible)."""
+
+
+class _SlowConnection(Exception):
+    pass
+
+
+def model_specs():
+    """Modèles décrits dans le deps.json livré avec l'outil, après validation."""
+    deps = json.loads(LOCAL_MANIFEST.read_text(encoding="utf-8-sig"))
+    models = deps.get("models")
+    if not isinstance(models, dict) or not models:
+        raise ValueError("deps.json sans modèles Whisper")
+    for name, m in models.items():
+        if not _FILE_RE.match(name):
+            raise ValueError(f"nom de modèle invalide : {name}")
+        if not _REPO_RE.match(str(m.get("repo", ""))) or not _REV_RE.match(str(m.get("revision", ""))):
+            raise ValueError(f"dépôt ou commit invalide pour le modèle {name}")
+        files = m.get("files")
+        if not isinstance(files, list) or not files:
+            raise ValueError(f"aucun fichier pour le modèle {name}")
+        for f in files:
+            if not _FILE_RE.match(str(f.get("name", ""))) or not _SHA_RE.match(str(f.get("sha256", ""))) \
+                    or not isinstance(f.get("size"), int) or f["size"] <= 0:
+                raise ValueError(f"fichier invalide pour le modèle {name} : {f.get('name')}")
+    return models
+
+
+def model_dir(name):
+    return WHISPER_DIR / name
+
+
+def model_ready(name):
+    """Vrai si tous les fichiers du modèle ont été téléchargés et vérifiés pour le commit attendu."""
+    try:
+        spec = model_specs()[name]
+        d = model_dir(name)
+        if (d / MODEL_MARKER).read_text(encoding="ascii").strip() != spec["revision"]:
+            return False
+        return all((d / f["name"]).is_file() and (d / f["name"]).stat().st_size == f["size"] for f in spec["files"])
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def model_size(name):
+    return sum(f["size"] for f in model_specs()[name]["files"])
+
+
+def cleanup_legacy_whisper_cache():
+    """Version 2.1 initiale : modèles dans le cache Hugging Face (models--*), parfois avec des fichiers
+    partiels orphelins. Les modèles vivent désormais dans cache\\whisper\\<modèle>."""
+    for p in list(WHISPER_DIR.glob("models--*")) + [WHISPER_DIR / ".locks"]:
+        shutil.rmtree(p, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        (WHISPER_DIR / "CACHEDIR.TAG").unlink()
+
+
+def _file_sha256(path):
+    return _sha256(path)
+
+
+def _download_model_file(url, part, size, on_bytes, note, cancel):
+    """Télécharge url dans part (reprise possible) jusqu'à size octets."""
+    pos = part.stat().st_size if part.exists() else 0
+    if pos > size:
+        part.unlink()
+        pos = 0
+    last_data = time.monotonic()
+    while pos < size:
+        if cancel:
+            cancel()
+        headers = {"User-Agent": "ArchiveurYouTubeFR"}
+        if pos:
+            headers["Range"] = f"bytes={pos}-"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
+                                        timeout=MODEL_READ_TIMEOUT) as r:
+                if pos and r.status != 206:           # le serveur ignore la reprise : on repart de zéro
+                    on_bytes(-pos)
+                    pos = 0
+                with open(part, "ab" if pos else "wb") as out:
+                    win_start, win_bytes = time.monotonic(), 0
+                    while pos < size:
+                        if cancel:
+                            cancel()
+                        block = r.read(MODEL_CHUNK)
+                        if not block:
+                            break
+                        out.write(block)
+                        pos += len(block)
+                        win_bytes += len(block)
+                        last_data = time.monotonic()
+                        on_bytes(len(block))
+                        elapsed = last_data - win_start
+                        if elapsed >= MODEL_SLOW_WINDOW:
+                            if win_bytes / elapsed < MODEL_SLOW_RATE and size - pos > 4 * MODEL_SLOW_RATE:
+                                raise _SlowConnection()
+                            win_start, win_bytes = last_data, 0
+        except urllib.error.HTTPError as e:
+            if e.code < 500 and e.code not in (408, 429):
+                raise ModelDownloadError(f"le serveur refuse le fichier (HTTP {e.code})")
+            note(f"serveur indisponible (HTTP {e.code}), nouvel essai…")
+        except _SlowConnection:
+            note("connexion lente, reconnexion…")
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError, OSError) as e:
+            if isinstance(e, PermissionError):
+                raise
+            note("connexion interrompue, reprise…")
+        if pos < size:
+            if time.monotonic() - last_data > MODEL_MAX_IDLE:
+                raise ModelDownloadError("aucune donnée reçue depuis 5 minutes")
+            time.sleep(2)
+
+
+def ensure_model(name, log=lambda m: None, progress=None, cancel=None):
+    """Télécharge et vérifie le modèle s'il manque ; renvoie son dossier (chargeable par faster-whisper).
+    progress(fait, total, octets_par_seconde, note) ; cancel() lève une exception pour interrompre.
+    Lève ModelDownloadError si le téléchargement échoue."""
+    try:
+        spec = model_specs()[name]
+    except (OSError, ValueError, KeyError) as e:
+        raise ModelDownloadError(f"modèle {name} non décrit dans deps.json ({e})")
+    d = model_dir(name)
+    if model_ready(name):
+        return d
+    d.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        (d / MODEL_MARKER).unlink()
+    total = sum(f["size"] for f in spec["files"])
+    state = {"done": 0, "t": time.monotonic(), "ref_done": 0, "ref_t": time.monotonic(), "speed": 0.0}
+
+    def report(note=None):
+        if progress:
+            progress(state["done"], total, state["speed"], note)
+
+    def on_bytes(n):
+        state["done"] += n
+        now = time.monotonic()
+        if now - state["ref_t"] >= 2:                          # débit mesuré sur environ 2 secondes
+            inst = (state["done"] - state["ref_done"]) / (now - state["ref_t"])
+            state["speed"] = inst if not state["speed"] else 0.5 * state["speed"] + 0.5 * inst
+            state["ref_done"], state["ref_t"] = state["done"], now
+        if now - state["t"] >= 0.5:
+            state["t"] = now
+            report()
+
+    def note(msg):
+        state["speed"] = 0.0
+        state["ref_done"], state["ref_t"] = state["done"], time.monotonic()
+        report(msg)
+
+    size = f"{total / 1048576:,.0f}".replace(",", " ")
+    log(f"Modèle Whisper {name} : {size} Mo à télécharger depuis Hugging Face ({spec['repo']}).")
+    for f in spec["files"]:
+        final = d / f["name"]
+        if final.is_file() and final.stat().st_size == f["size"]:
+            state["done"] += f["size"]                           # déjà vérifié lors d'un lancement précédent
+            continue
+        part = d / (f["name"] + ".partiel")
+        if part.exists():
+            state["done"] += min(part.stat().st_size, f["size"])
+            state["ref_done"] = state["done"]
+        url = f"{MODEL_URL_PREFIX}{spec['repo']}/resolve/{spec['revision']}/{f['name']}"
+        _download_model_file(url, part, f["size"], on_bytes, note, cancel)
+        actual = _file_sha256(part)
+        if actual != f["sha256"]:
+            part.unlink(missing_ok=True)
+            raise ModelDownloadError(f"empreinte SHA-256 incorrecte pour {f['name']} : fichier supprimé")
+        os.replace(part, final)
+    (d / MODEL_MARKER).write_text(spec["revision"], encoding="ascii")
+    state["done"] = total
+    report()
+    return d
 
 
 # ---------------------------------------------------------------- reprise des anciens réglages

@@ -28,6 +28,13 @@ Ces règles s'appliquent à toute modification :
   - Ne jamais inventer une version ou un hash : télécharger le fichier, calculer le SHA-256 et le comparer
     aux sommes publiées par l'éditeur (`SHA2-256SUMS` pour yt-dlp, `.sha256sum` pour Deno, `.sha256` de
     gyan.dev pour FFmpeg, `.sha256` pour uv). Si ce n'est pas vérifiable, laisser un marqueur explicite.
+  - Les modèles Whisper sont décrits dans la section `models` de `deps.json` (dépôt Hugging Face, commit de
+    40 caractères, taille et sha256 de chaque fichier). Pour la vérification, comparer le SHA-256 LFS publié
+    (`model.bin`) ou l'empreinte git publiée (petits fichiers) via l'API `https://huggingface.co/api/models/<dépôt>/revision/<commit>`.
+    Seul `ytfr_deps.ensure_model()` les télécharge (une connexion, reprise, vérification) dans
+    `cache\whisper\<modèle>` ; faster-whisper les charge par leur chemin avec `HF_HUB_OFFLINE=1` et n'accède
+    jamais au réseau. Le choix du modèle passe uniquement par `choose_model()`, y compris dans l'installateur
+    (`ytfr_core.py --preparer-modeles`).
   - Les sources autorisées sont listées deux fois, à garder identiques : `ALLOWED_PREFIXES` dans
     `ytfr_deps.py` et `$AllowedPrefixes` dans `scripts/install-deps.ps1`.
 - **Appels aux outils** : toujours par chemin complet (`ytfr_deps.YTDLP`, `FFMPEG`, `FFPROBE`, `DENO`), avec

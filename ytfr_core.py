@@ -43,15 +43,12 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
-# Modèles Whisper et cache Hugging Face dans le dossier de l'outil, quel que soit l'environnement.
+# Les modèles Whisper sont téléchargés et vérifiés par ytfr_deps.ensure_model (deps.json), puis chargés
+# depuis leur dossier : la bibliothèque Hugging Face n'accède jamais au réseau.
 os.environ["HF_HOME"] = str(deps.CACHE / "huggingface")
-os.environ.pop("HF_HUB_OFFLINE", None)
-os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-os.environ.setdefault("HF_HUB_VERBOSITY", "error")    # avertissements du serveur (« set a HF_TOKEN ») sans objet
-os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-os.environ["HF_HUB_DISABLE_XET"] = "1"          # transfert Xet : blocages sans fin constatés
-os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
-WHISPER_DIR = deps.CACHE / "whisper"
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+WHISPER_DIR = deps.WHISPER_DIR
 
 # ---------------------------------------------------------------- réglages
 APP_NAME = "Archiveur YouTube FR"
@@ -67,6 +64,7 @@ VIDEO_FORMAT = (
 )
 CONFIG_DIR = deps.APP_DIR
 deps.migrate_old_config()
+deps.cleanup_legacy_whisper_cache()
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SYSTEM32 = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32"
 
@@ -431,6 +429,9 @@ def probe_gpu(cfg, log, force=False):
         major = 0
     if major and major < MIN_NVIDIA_DRIVER:
         result["reason"] = f"pilote NVIDIA trop ancien ({info['driver']}), mettez-le à jour"
+    elif not deps.model_ready("small.en"):
+        result["reason"] = "modèle Whisper small.en pas encore téléchargé, test de la carte au premier archivage"
+        result["model_missing"] = True
     else:
         log(f"Test de la carte graphique {info['name']}...")
         try:
@@ -460,8 +461,7 @@ def _child_probe():
             raise RuntimeError("CUDA indisponible, bibliothèques NVIDIA absentes ?")
         import numpy as np
         from faster_whisper import WhisperModel
-        model = WhisperModel("small.en", device="cuda", compute_type="int8_float16",
-                             download_root=str(WHISPER_DIR))
+        model = WhisperModel(str(deps.model_dir("small.en")), device="cuda", compute_type="int8_float16")
         segments, _ = model.transcribe(np.zeros(32000, dtype=np.float32), language="en",
                                        vad_filter=False, beam_size=1)
         list(segments)
@@ -474,10 +474,9 @@ def transcribe_core(wav_path, model_name, device, compute_type, log, progress):
     from faster_whisper import WhisperModel
 
     where = "la carte graphique" if device == "cuda" else "le processeur"
-    log(f"Chargement de Whisper {model_name} sur {where} (premier usage : téléchargement du modèle)...")
+    log(f"Chargement de Whisper {model_name} sur {where}...")
     kwargs = {"cpu_threads": os.cpu_count() or 4} if device == "cpu" else {}
-    model = WhisperModel(model_name, device=device, compute_type=compute_type,
-                         download_root=str(WHISPER_DIR), **kwargs)
+    model = WhisperModel(str(deps.model_dir(model_name)), device=device, compute_type=compute_type, **kwargs)
     audio = load_audio_16k(wav_path)
     segments, info = model.transcribe(audio, language="en", beam_size=5,
                                       vad_filter=True, word_timestamps=True)
@@ -524,9 +523,65 @@ def _child_transcribe(wav_path, model_name, out_json):
     Path(out_json).write_text(json.dumps(cues), encoding="utf-8")
 
 
-def transcribe(wav_path, gpu, use_gpu, log, progress):
-    """Renvoie (sous-titres, description). Carte graphique dans un processus isolé, repli processeur."""
+def format_progress(done, total, speed, note=None):
+    """« 612 Mo / 1 617 Mo (38 %) · 22,4 Mo/s · environ 1 min restante »."""
+    mb = lambda n: f"{n / 1048576:,.0f}".replace(",", " ")  # noqa: E731
+    pct = int(done * 100 / total) if total else 0
+    parts = [f"{mb(done)} Mo / {mb(total)} Mo ({pct} %)"]
+    if note:
+        parts.append(note)
+    elif speed > 0:
+        parts.append(f"{speed / 1048576:.1f} Mo/s".replace(".", ",") if speed >= 1048576
+                     else f"{speed / 1024:.0f} Ko/s")
+        left = (total - done) / speed
+        parts.append("moins d'une minute restante" if left < 60 else
+                     f"environ {round(left / 60)} min restantes" if left < 5400 else
+                     f"environ {round(left / 3600)} h restantes")
+    return " · ".join(parts)
+
+
+def ensure_whisper_model(name, log, status=None):
+    """Télécharge le modèle s'il manque (première utilisation), avec progression ; annulable."""
+    if deps.model_ready(name):
+        return
+    last = {"pct": -10}
+
+    def progress(done, total, speed, note=None):
+        pct = int(done * 100 / total) if total else 0
+        if status:     # l'interface lit le pourcentage final (« : NN % ») pour la barre et le temps restant
+            mb = lambda n: f"{n / 1048576:,.0f}".replace(",", " ")  # noqa: E731
+            extra = note or (f"{speed / 1048576:.1f} Mo/s".replace(".", ",") if speed >= 1048576
+                             else f"{speed / 1024:.0f} Ko/s" if speed > 0 else "")
+            status(f"Téléchargement du modèle Whisper {name} · {mb(done)} / {mb(total)} Mo"
+                   + (f" · {extra}" if extra else "") + f" : {pct} %")
+        if pct >= last["pct"] + 10 or note:
+            last["pct"] = pct
+            log(f"  Modèle {name} : {format_progress(done, total, speed, note)}")
+
+    try:
+        deps.ensure_model(name, log, progress, cancel=check_cancel)
+    except deps.ModelDownloadError as e:
+        raise PipelineError(f"Téléchargement du modèle Whisper {name} impossible : {e}.\n"
+                            "Vérifiez votre connexion, puis relancez l'archivage : le téléchargement reprendra "
+                            "là où il s'est arrêté.")
+
+
+def transcribe(wav_path, gpu, use_gpu, log, progress, status=None):
+    """Renvoie (sous-titres, description). Carte graphique dans un processus isolé, repli processeur.
+    status(texte, pourcentage) affiche le téléchargement du modèle s'il manque."""
+    if use_gpu and gpu and gpu.get("model_missing"):
+        # le test de la carte a besoin de small.en : téléchargement puis nouveau test
+        ensure_whisper_model("small.en", log, status)
+        gpu = probe_gpu(load_config(), log, force=True)
     model_name, device, compute = choose_model(gpu, use_gpu)
+    try:
+        ensure_whisper_model(model_name, log, status)
+    except PipelineError as e:
+        if model_name == "small.en":
+            raise
+        log(f"{e}\nRepli sur Whisper small.en.")
+        model_name = "small.en"
+        ensure_whisper_model(model_name, log, status)
     if device == "cuda":
         log(f"Carte graphique {gpu['name']} : Whisper {model_name}.")
         fd, tmp = tempfile.mkstemp(suffix=".json")
@@ -560,6 +615,7 @@ def transcribe(wav_path, gpu, use_gpu, log, progress):
             out_json.unlink(missing_ok=True)
         log("Bascule automatique sur le processeur (Whisper small.en).")
         model_name, device, compute = "small.en", "cpu", "int8"
+        ensure_whisper_model(model_name, log, status)
     cues = transcribe_core(wav_path, model_name, device, compute, log, progress)
     return cues, f"Whisper {model_name} (processeur)"
 
@@ -883,7 +939,8 @@ def _run_pipeline(url, out_dir, use_gpu, log, step, gpu, ask, ctx):
     if not fr_cues and not en_cues:
         S(4, "Transcription Whisper", 50)
         en_cues, how = transcribe(wav, gpu, use_gpu, log,
-                                  lambda p: step(f"Étape 4/6 · Transcription : {p} %", 50 + int(p * 0.25)))
+                                  lambda p: step(f"Étape 4/6 · Transcription : {p} %", 50 + int(p * 0.25)),
+                                  status=lambda text: step(f"Étape 4/6 · {text}", 50))
         if not en_cues:
             raise PipelineError("Whisper n'a détecté aucune parole dans la vidéo.")
         method.append(f"Sous-titres anglais : transcription {how}")
@@ -1090,9 +1147,62 @@ def import_history(out_dir):
     return items
 
 
+def prepare_models_cli():
+    """Installateur : télécharge les modèles nécessaires à ce poste, avec le même choix que l'outil.
+    small.en d'abord (processeur, repli, test de la carte), puis le modèle de la carte si elle convient."""
+    state = {"width": 0}
+
+    def line(text, final=False):
+        text = "   " + text
+        sys.stdout.write("\r" + text.ljust(state["width"]) + ("\n" if final else ""))
+        sys.stdout.flush()
+        state["width"] = 0 if final else len(text)
+
+    def progress_for(name):
+        total = deps.model_size(name)
+
+        def progress(done, total_, speed, note=None):
+            line(format_progress(done, total_, speed, note), final=(done >= total and not note))
+        return progress, total
+
+    def fetch(name):
+        if deps.model_ready(name):
+            print(f"   Whisper {name} : déjà présent et vérifié.")
+            return True
+        progress, total = progress_for(name)
+        size = f"{total / 1048576:,.0f}".replace(",", " ")
+        print(f"   Whisper {name} ({size} Mo, vérifié par SHA-256)")
+        try:
+            deps.ensure_model(name, progress=progress)
+            return True
+        except deps.ModelDownloadError as e:
+            if state["width"]:
+                line("", final=True)
+            print(f"   Téléchargement impossible : {e}. Il reprendra au premier usage, là où il s'est arrêté.")
+            return False
+        except KeyboardInterrupt:
+            print("\n   Interrompu : le téléchargement reprendra là où il s'est arrêté.")
+            raise
+
+    if not fetch("small.en"):
+        return 1
+    cfg = load_config()
+    gpu = probe_gpu(cfg, lambda m: print("   " + m), force=True)
+    model = choose_model(gpu)[0]
+    if gpu.get("ok"):
+        print(f"   Carte graphique utilisable : {gpu['name']} ({gpu['vram_mb'] // 1024} Go) : Whisper {model}.")
+    else:
+        print(f"   Carte graphique non utilisée ({gpu.get('reason', '?')}) : Whisper small.en sur le processeur.")
+    if model != "small.en" and not fetch(model):
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
-    # processus enfants lancés pour la carte graphique (voir probe_gpu et transcribe)
-    if len(sys.argv) > 1 and sys.argv[1] == "--probe-cuda":
+    # processus enfants lancés pour la carte graphique (voir probe_gpu et transcribe), et installateur
+    if len(sys.argv) > 1 and sys.argv[1] == "--preparer-modeles":
+        sys.exit(prepare_models_cli())
+    elif len(sys.argv) > 1 and sys.argv[1] == "--probe-cuda":
         _child_probe()
     elif len(sys.argv) > 4 and sys.argv[1] == "--transcribe-gpu":
         _child_transcribe(*sys.argv[2:5])

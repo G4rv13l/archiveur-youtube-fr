@@ -91,12 +91,10 @@ if ($LASTEXITCODE -ne 0) { Stop-Install "l'installation de Python $PythonVersion
 
 $extras = @()
 $smi = Find-NvidiaSmi
-$vram = 0
 if ($smi) {
-    $gpu = (& $smi --query-gpu=name,memory.total --format=csv,noheader,nounits | Select-Object -First 1)
+    $gpu = (& $smi --query-gpu=name --format=csv,noheader | Select-Object -First 1)
     Write-Host "`nCarte NVIDIA détectée : $gpu (bibliothèques CUDA : environ 1,3 Go à télécharger)"
     $extras = @("--extra", "gpu")
-    try { $vram = [int](($gpu -split ",")[1].Trim()) } catch { $vram = 0 }
 } else {
     Write-Host "`nPas de carte NVIDIA : la transcription se fera sur le processeur."
 }
@@ -107,57 +105,13 @@ if ($LASTEXITCODE -ne 0) { Stop-Install "l'installation des paquets Python a éc
 $py = Join-Path $Venv "Scripts\python.exe"
 $pyw = Join-Path $Venv "Scripts\pythonw.exe"
 
-# ---- 4. Modèles Whisper, dans le cache de l'outil
-$env:HF_HOME = Join-Path $Root "cache\huggingface"
-$env:HF_HUB_DISABLE_TELEMETRY = "1"
-$env:HF_HUB_VERBOSITY = "error"                # sans cela, le serveur fait afficher « set a HF_TOKEN » : inutile, modèles publics
-$env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"    # sans mode développeur, Windows refuse les liens : sans gravité
-Remove-Item Env:HF_HUB_OFFLINE -ErrorAction SilentlyContinue
-# Téléchargement HTTP classique (reprise possible), délai réseau de 60 s ; le transfert « Xet »
-# de Hugging Face peut rester bloqué sans fin quand le serveur coupe la connexion.
-$env:HF_HUB_DISABLE_XET = "1"
-$env:HF_HUB_DOWNLOAD_TIMEOUT = "60"
-$whisper = Join-Path $Root "cache\whisper"
-$models = @("small.en")
-if ($vram -ge 6000) { $models += "large-v3-turbo" }
-$code = "import sys; from faster_whisper.utils import download_model; download_model(sys.argv[1], cache_dir=sys.argv[2]); print('OK')"
-
-function Get-DirSize([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return 0 }
-    $sum = (Get-ChildItem -LiteralPath $Path -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Sum Length).Sum
-    if ($sum) { return [int64]$sum } else { return 0 }
-}
-
-# Lance le préchargement ; l'arrête seulement si plus rien n'arrive pendant 5 minutes
-# (une connexion lente n'est pas interrompue tant que le téléchargement avance).
-function Invoke-ModelDownload([string]$Model) {
-    $p = Start-Process -FilePath $py -NoNewWindow -PassThru `
-                       -ArgumentList @("-I", "-c", "`"$code`"", $Model, "`"$whisper`"")
-    $null = $p.Handle          # sans cela, PowerShell 5.1 ne fournit pas le code de sortie
-    $lastSize = Get-DirSize $whisper
-    $lastProgress = Get-Date
-    while (-not $p.WaitForExit(15000)) {
-        $size = Get-DirSize $whisper
-        if ($size -ne $lastSize) { $lastSize = $size; $lastProgress = Get-Date }
-        elseif (((Get-Date) - $lastProgress).TotalMinutes -ge 5) {
-            & (Join-Path $env:SystemRoot "System32\taskkill.exe") /T /F /PID $p.Id | Out-Null
-            Write-Host "Téléchargement bloqué depuis 5 minutes, interrompu."
-            return $false
-        }
-    }
-    $p.WaitForExit()
-    return ($p.ExitCode -eq 0)
-}
-
-foreach ($m in $models) {
-    Write-Host "`n>> Préchargement du modèle Whisper $m" -ForegroundColor Yellow
-    $done = Invoke-ModelDownload $m
-    if (-not $done) {
-        Write-Host "Nouvel essai (le téléchargement reprend là où il s'était arrêté)..."
-        $done = Invoke-ModelDownload $m
-    }
-    if (-not $done) { Write-Host "Préchargement impossible : le modèle sera téléchargé au premier usage." }
-}
+# ---- 4. Modèles Whisper
+# L'outil choisit lui-même les modèles, comme à l'usage : small.en (processeur, repli, test de la carte),
+# puis large-v3-turbo si la carte graphique passe le test et a assez de mémoire. Chaque fichier est
+# téléchargé depuis le commit fixé dans deps.json, vérifié par SHA-256, avec progression et reprise.
+Write-Host "`n>> Modèles Whisper" -ForegroundColor Yellow
+& $py -I -X utf8 (Join-Path $App "ytfr_core.py") --preparer-modeles
+if ($LASTEXITCODE -ne 0) { Write-Host "   Les modèles manquants seront téléchargés au premier usage." }
 
 # ---- 5. Raccourci sur le bureau
 if (-not $SansRaccourci) {

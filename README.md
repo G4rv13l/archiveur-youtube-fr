@@ -50,7 +50,7 @@ Tout ce que l'outil installe se trouve dans `%LOCALAPPDATA%\ArchiveurYouTubeFR` 
 | `app` | Code de l'outil |
 | `bin` | yt-dlp, ffmpeg, ffprobe, Deno et uv, avec `versions.json` (versions installées) |
 | `python`, `venv` | Python privé de l'outil et ses paquets |
-| `cache` | Caches de yt-dlp, Deno, uv et modèles Whisper |
+| `cache` | Caches de yt-dlp, Deno et uv ; modèles Whisper dans `cache\whisper` |
 | `config.json`, `historique.json`, `journal.txt` | Réglages, historique et journal |
 
 Les vidéos archivées restent dans le dossier d'archivage choisi dans les Paramètres (par défaut `Vidéos\Archives YouTube`).
@@ -91,6 +91,8 @@ L'outil détecte la carte au démarrage et choisit le modèle Whisper adapté, s
 
 La transcription sur carte graphique tourne dans un processus séparé : en cas d'échec, l'outil bascule automatiquement sur le processeur.
 
+L'installateur applique le même choix : il télécharge `small.en` (464 Mo), teste la carte, puis télécharge `large-v3-turbo` (1,5 Go) seulement si la carte convient. Les modèles sont épinglés dans `deps.json` (dépôt Hugging Face, commit, SHA-256 de chaque fichier). Chaque fichier est vérifié avant usage. Le téléchargement affiche sa progression et reprend là où il s'était arrêté s'il est interrompu, y compris au lancement suivant. Un modèle manquant est téléchargé au premier archivage qui en a besoin.
+
 ## Mises à jour
 
 - Au lancement, l'outil vérifie au plus une fois par jour si de nouvelles versions de yt-dlp, Deno ou ffmpeg sont publiées dans le fichier `deps.json` de ce dépôt. Seuls les outils modifiés sont téléchargés, puis vérifiés par SHA-256 avant de remplacer les anciens. Hors ligne ou en cas d'erreur, l'outil continue avec les versions déjà installées.
@@ -110,6 +112,7 @@ La transcription sur carte graphique tourne dans un processus séparé : en cas 
 | « Claude Code est introuvable » | Installer [Claude Code](https://claude.com/claude-code), puis taper `claude` dans un terminal pour se connecter |
 | Erreur de connexion à Claude | Ouvrir un terminal, taper `claude` et se reconnecter |
 | « remplacement du dossier bin impossible » à l'installation | Fermer l'Archiveur YouTube FR, puis relancer `installer.bat` |
+| Téléchargement d'un modèle Whisper interrompu | Relancer l'archivage ou `installer.bat` : le téléchargement reprend où il s'était arrêté |
 | Pistes de sous-titres en double dans VLC | Ne pas placer de fichiers `.srt` à côté du `.mp4` |
 
 Journal des opérations : `%LOCALAPPDATA%\ArchiveurYouTubeFR\journal.txt` (aussi accessible depuis **Paramètres › À propos**). L'historique est enregistré dans `historique.json`, au même endroit.
