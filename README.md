@@ -24,17 +24,44 @@ Les sous-titres générés automatiquement par YouTube sont ignorés.
 
 ## Prérequis
 
-- Windows 10 ou 11 avec `winget` (« App Installer » du Microsoft Store)
-- Un abonnement Claude (Pro ou Max) pour la traduction via Claude Code
+- Windows 10 ou 11 (64 bits)
+- [Claude Code](https://claude.com/claude-code), installé par vous-même, avec un abonnement Claude (Pro ou Max) pour la traduction. Après l'avoir installé, ouvrez un terminal et tapez `claude` une fois pour vous connecter.
 - Facultatif : une carte graphique NVIDIA pour accélérer la transcription
+- Environ 2 Go d'espace disque, ou 6 Go avec une carte NVIDIA (bibliothèques CUDA et modèle Whisper plus précis)
 
 ## Installation
 
-1. Téléchargez le fichier zip de la dernière version dans Releases et décompressez-le à son emplacement définitif, par exemple `Documents\ArchiveurYouTubeFR`.
-2. Double-cliquez sur `installer.bat`. Il installe Python 3.12, ffmpeg, Deno, yt-dlp, faster-whisper, l'interface (PySide6) et Claude Code, puis crée un raccourci sur le bureau.
-3. À la fin, Claude Code s'ouvre : connectez-vous à votre compte Claude, puis tapez `/exit`.
+1. Téléchargez le fichier zip de la dernière version dans Releases et décompressez-le.
+2. Double-cliquez sur `installer.bat`. Il installe, dans un dossier réservé à l'outil, ses propres yt-dlp, ffmpeg, Deno et Python, puis les paquets de l'interface et de la transcription, et crée un raccourci sur le bureau.
+3. À la fin, si Claude Code est présent, il s'ouvre : connectez-vous à votre compte Claude, puis tapez `/exit`.
 
-Mise à jour depuis la version 1 : décompressez la nouvelle version au même endroit, puis relancez `installer.bat` pour ajouter l'interface. Les réglages sont repris.
+Le dossier décompressé peut ensuite être supprimé : l'outil est copié dans son dossier d'installation.
+
+L'installation ne demande aucun droit administrateur et ne modifie rien d'autre sur votre ordinateur : ni le PATH, ni le registre, ni la politique d'exécution de PowerShell, ni les installations Python existantes (projets IA, conda, venv…). Chaque fichier téléchargé est vérifié par son empreinte SHA-256 : les versions de yt-dlp, Deno, ffmpeg et uv sont fixées dans `deps.json`, celles des paquets Python dans `uv.lock`.
+
+Mise à jour depuis une version précédente : décompressez la nouvelle version, puis relancez `installer.bat`. Les réglages, l'historique et le journal sont repris automatiquement depuis l'ancien emplacement (`%APPDATA%\ArchiveurYouTubeFR`). La version 2.0 avait installé Python 3.12, ffmpeg et Deno avec winget : ils ne sont plus utilisés par l'outil et n'ont pas été modifiés. Vous pouvez les garder ou les désinstaller vous-même s'ils ne servent à rien d'autre.
+
+### Emplacement des fichiers
+
+Tout ce que l'outil installe se trouve dans `%LOCALAPPDATA%\ArchiveurYouTubeFR` (collez ce chemin dans l'Explorateur de fichiers) :
+
+| Dossier ou fichier | Contenu |
+|---|---|
+| `app` | Code de l'outil |
+| `bin` | yt-dlp, ffmpeg, ffprobe, Deno et uv, avec `versions.json` (versions installées) |
+| `python`, `venv` | Python privé de l'outil et ses paquets |
+| `cache` | Caches de yt-dlp, Deno, uv et modèles Whisper |
+| `config.json`, `historique.json`, `journal.txt` | Réglages, historique et journal |
+
+Les vidéos archivées restent dans le dossier d'archivage choisi dans les Paramètres (par défaut `Vidéos\Archives YouTube`).
+
+### Désinstallation
+
+1. Fermez l'Archiveur YouTube FR.
+2. Supprimez le dossier `%LOCALAPPDATA%\ArchiveurYouTubeFR`.
+3. Supprimez le raccourci « Archiveur YouTube FR » du bureau.
+
+Rien d'autre n'a été installé. Vos vidéos archivées ne sont pas supprimées.
 
 ## Utilisation
 
@@ -66,8 +93,11 @@ La transcription sur carte graphique tourne dans un processus séparé : en cas 
 
 ## Mises à jour
 
-- yt-dlp est vérifié une fois par jour, ffmpeg et Deno une fois par semaine, au lancement.
+- Au lancement, l'outil vérifie au plus une fois par jour si de nouvelles versions de yt-dlp, Deno ou ffmpeg sont publiées dans le fichier `deps.json` de ce dépôt. Seuls les outils modifiés sont téléchargés, puis vérifiés par SHA-256 avant de remplacer les anciens. Hors ligne ou en cas d'erreur, l'outil continue avec les versions déjà installées.
+- La vérification n'a jamais lieu pendant un archivage.
 - « Rechercher » dans **Paramètres › Mises à jour** force une vérification, utile si YouTube refuse un téléchargement.
+- Pour désactiver la vérification automatique : **Paramètres › Mises à jour › Vérifier automatiquement au démarrage**. Le bouton « Rechercher » reste disponible.
+- Les mises à jour de l'outil lui-même (et de ses paquets Python) passent par une nouvelle version dans Releases, à installer avec `installer.bat`.
 - Claude Code se met à jour tout seul.
 
 ## Dépannage
@@ -75,12 +105,13 @@ La transcription sur carte graphique tourne dans un processus séparé : en cas 
 | Symptôme | Solution |
 |---|---|
 | YouTube refuse le téléchargement | **Paramètres › Mises à jour › Rechercher**, puis réessayer |
-| Message « PySide6 » au lancement | Relancer `installer.bat` |
+| Message « PySide6 » ou « Composants manquants » au lancement | Relancer `installer.bat` |
+| « Claude Code est introuvable » | Installer [Claude Code](https://claude.com/claude-code), puis taper `claude` dans un terminal pour se connecter |
 | Erreur de connexion à Claude | Ouvrir un terminal, taper `claude` et se reconnecter |
-| Erreur de certificat avec winget | Déjà contournée : l'installateur n'utilise que la source `winget` |
+| « remplacement du dossier bin impossible » à l'installation | Fermer l'Archiveur YouTube FR, puis relancer `installer.bat` |
 | Pistes de sous-titres en double dans VLC | Ne pas placer de fichiers `.srt` à côté du `.mp4` |
 
-Journal des opérations : `%APPDATA%\ArchiveurYouTubeFR\journal.txt` (aussi accessible depuis **Paramètres › À propos**). L'historique est enregistré dans `historique.json`, au même endroit.
+Journal des opérations : `%LOCALAPPDATA%\ArchiveurYouTubeFR\journal.txt` (aussi accessible depuis **Paramètres › À propos**). L'historique est enregistré dans `historique.json`, au même endroit.
 
 ## Usage responsable
 
@@ -88,7 +119,7 @@ Cet outil est destiné à l'archivage **privé**, par exemple pour rendre une vi
 
 ## Composants utilisés
 
-[yt-dlp](https://github.com/yt-dlp/yt-dlp), [PySide6](https://doc.qt.io/qtforpython-6/), [PySide6-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets/tree/PySide6), [FFmpeg](https://ffmpeg.org), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [Deno](https://deno.com), [Claude Code](https://www.anthropic.com/claude-code). Ces composants sont installés depuis leurs sources officielles et ne sont pas redistribués ici.
+[yt-dlp](https://github.com/yt-dlp/yt-dlp), [PySide6](https://doc.qt.io/qtforpython-6/), [PySide6-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets/tree/PySide6), [FFmpeg](https://ffmpeg.org) ([builds de Gyan Doshi](https://github.com/GyanD/codexffmpeg)), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [Deno](https://deno.com), [uv](https://github.com/astral-sh/uv), [Claude Code](https://www.anthropic.com/claude-code). Ces composants sont téléchargés depuis leurs sources officielles, vérifiés par SHA-256, et ne sont pas redistribués ici.
 
 ## Organisation du code
 
@@ -97,8 +128,21 @@ Cet outil est destiné à l'archivage **privé**, par exemple pour rendre une vi
 | `ytfr.pyw` | Point d'entrée (raccourci du bureau) |
 | `ytfr_core.py` | Moteur d'archivage, indépendant de l'interface |
 | `ytfr_gui.py` | Interface Fluent (PySide6 + PySide6-Fluent-Widgets) |
+| `ytfr_deps.py` | Emplacements des fichiers et mise à jour des outils externes |
+| `deps.json` | Versions, adresses et SHA-256 de yt-dlp, Deno, ffmpeg et uv |
+| `pyproject.toml`, `uv.lock`, `.python-version` | Python et paquets Python, versions et SHA-256 fixés |
+| `installer.bat`, `installer.ps1` | Installation complète |
+| `scripts/install-deps.ps1` | Installation des seuls outils externes, à partir de `deps.json` |
 
-L'archive d'une version doit contenir ces trois fichiers, en plus de `installer.bat`, `installer.ps1`, `mettre-a-jour-yt-dlp.bat`, `README.md` et `LICENSE`.
+Les règles d'isolement à respecter pour toute modification sont résumées dans [CLAUDE.md](CLAUDE.md).
+
+L'archive d'une version doit contenir tous ces fichiers, en plus de `README.md` et `LICENSE`.
+
+Pour réinstaller uniquement les outils externes :
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-deps.ps1
+```
 
 ## Licence
 

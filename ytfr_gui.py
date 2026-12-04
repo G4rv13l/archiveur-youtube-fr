@@ -628,7 +628,11 @@ class SettingsPage(ScrollArea):
         self.g_upd = SettingCardGroup("Mises à jour", self.view)
         self.upd_card = PrimaryPushSettingCard("Rechercher", FIF.UPDATE, "Rechercher les mises à jour",
                                                "", self.g_upd)
+        self.auto_upd_card = FrSwitchCard(FIF.SYNC, "Vérifier automatiquement au démarrage",
+                                          "Au plus une fois par jour : yt-dlp, Deno et ffmpeg",
+                                          parent=self.g_upd)
         self.g_upd.addSettingCard(self.upd_card)
+        self.g_upd.addSettingCard(self.auto_upd_card)
 
         self.g_about = SettingCardGroup("À propos", self.view)
         self.about_card = PushSettingCard("Ouvrir le journal", FIF.INFO, APP_NAME,
@@ -706,6 +710,7 @@ class MainWindow(FluentWindow):
         h.folder_label.setFullText(self.out_dir())
         self.settings.folder_card.setContent(self.out_dir())
         self.settings.theme_box.setCurrentIndex([t[0] for t in THEMES].index(self.cfg["theme"]))
+        self.settings.auto_upd_card.setChecked(bool(self.cfg.get("maj_auto", True)))
         self._refresh_updates_card()
         self.history.set_items(core.import_history(self.out_dir()) if not self.cfg.get("history_imported")
                                else core.load_history())
@@ -721,6 +726,8 @@ class MainWindow(FluentWindow):
         if self.cfg.get("theme") not in ("auto", "light", "dark"):
             self.cfg["theme"] = {True: "dark", False: "light"}.get(self.cfg.get("dark"), "auto")
         self.cfg.setdefault("output", str(Path.home() / "Videos" / "Archives YouTube"))
+        for key in ("last_ytdlp_update", "last_tools_update"):     # mises à jour par pip et winget (v2.0)
+            self.cfg.pop(key, None)
         core.save_config(self.cfg)
 
     def out_dir(self):
@@ -754,6 +761,7 @@ class MainWindow(FluentWindow):
         s.gpu_card.checkedChanged.connect(self._on_gpu_toggled)
         s.theme_box.currentIndexChanged.connect(self._on_theme_chosen)
         s.upd_card.clicked.connect(lambda: self.run_updates(force=True))
+        s.auto_upd_card.checkedChanged.connect(self._on_auto_update_toggled)
         s.about_card.clicked.connect(lambda: open_path(self.log_file))
 
         for key in (Qt.Key_Return, Qt.Key_Enter):
@@ -842,6 +850,9 @@ class MainWindow(FluentWindow):
         h.pv_status.setTextColor(QColor(0, 0, 0, 160), QColor(255, 255, 255, 170))
         h.pv_ring.show()
         h.pv_ring.start()
+        if self.updating:                    # yt-dlp peut être en cours de remplacement
+            h.pv_status.setText("Aperçu après la vérification des mises à jour")
+            return
         self._request_preview(url)
 
     def _request_preview(self, url):
@@ -946,7 +957,7 @@ class MainWindow(FluentWindow):
             return self.info("error", "Dossier d'archivage inaccessible", self.out_dir())
         meta = self.previews.get(url)
         self.pending.append(Job(next(self.ids), url, meta["title"] if meta else url))
-        if not meta:
+        if not meta and not self.updating:
             self._request_preview(url)        # titre affiché dans la file dès qu'il est connu
         self.cfg["last_url"] = url
         core.save_config(self.cfg)
@@ -1197,12 +1208,22 @@ class MainWindow(FluentWindow):
         self.start_next()
         self._refresh_queue()
         self.autofill()
+        if core.is_youtube_url(self.current_url()):
+            self._fetch_preview()            # aperçu mis en attente pendant la vérification
+        for job in self.pending:
+            if job.title == job.url:
+                self._request_preview(job.url)
 
     def _refresh_updates_card(self):
-        last = self.cfg.get("last_ytdlp_update")
+        last = core.deps.last_check_time()
         when = datetime.datetime.fromtimestamp(last).strftime("le %d/%m/%Y à %H:%M") if last else "jamais"
-        self.settings.upd_card.setContent(f"yt-dlp {core.ytdlp_version()} · ffmpeg et Deno via winget · "
+        v = core.tools_versions()
+        self.settings.upd_card.setContent(f"yt-dlp {v['yt-dlp']} · Deno {v['deno']} · ffmpeg {v['ffmpeg']} · "
                                           f"dernière vérification {when}")
+
+    def _on_auto_update_toggled(self, checked):
+        self.cfg["maj_auto"] = bool(checked)
+        core.save_config(self.cfg)
 
     def _on_gpu(self, data):
         self.gpu = data

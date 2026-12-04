@@ -14,6 +14,10 @@ Logique d'économie :
   - sinon sous-titres EN rédigés à la main        -> traduits par Claude Code
   - sinon transcription Whisper small.en          -> traduite par Claude Code
 Les sous-titres automatiques et traduits automatiquement par YouTube sont ignorés.
+
+Isolement (voir CLAUDE.md, « Dépendances et isolement ») : yt-dlp, ffmpeg, ffprobe et Deno
+sont appelés par leur chemin complet dans %LOCALAPPDATA%\\ArchiveurYouTubeFR\\bin (ytfr_deps),
+jamais via le PATH, avec une liste d'arguments et sans shell.
 """
 
 import concurrent.futures
@@ -30,15 +34,27 @@ import textwrap
 import threading
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # lancé avec python -I : dossier du script absent
+import ytfr_deps as deps  # noqa: E402
+
 # pythonw n'a pas de console : certaines bibliothèques écrivent quand même sur stdout.
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
+# Modèles Whisper et cache Hugging Face dans le dossier de l'outil, quel que soit l'environnement.
+os.environ["HF_HOME"] = str(deps.CACHE / "huggingface")
+os.environ.pop("HF_HUB_OFFLINE", None)
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ["HF_HUB_DISABLE_XET"] = "1"          # transfert Xet : blocages sans fin constatés
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+WHISPER_DIR = deps.CACHE / "whisper"
+
 # ---------------------------------------------------------------- réglages
 APP_NAME = "Archiveur YouTube FR"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 CLAUDE_MODEL = "sonnet"      # sonnet = bon compromis qualité / consommation du quota Max
 CHUNK_SIZE = 60              # sous-titres envoyés par requête de traduction
 CONTEXT_CUES = 6             # sous-titres précédents fournis pour le contexte
@@ -48,8 +64,10 @@ VIDEO_FORMAT = (
     "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/"
     "b[vcodec^=avc1]/bv*[height<=1080]+ba/b"
 )
-CONFIG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "ArchiveurYouTubeFR"
+CONFIG_DIR = deps.APP_DIR
+deps.migrate_old_config()
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+SYSTEM32 = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32"
 
 
 class PipelineError(Exception):
@@ -74,7 +92,7 @@ def _kill_tree(proc):
     """Arrête le programme et ses sous-programmes (claude.cmd lance node, par exemple)."""
     if os.name == "nt":
         try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True,
+            subprocess.run([str(SYSTEM32 / "taskkill.exe"), "/F", "/T", "/PID", str(proc.pid)], capture_output=True,
                            creationflags=NO_WINDOW, timeout=15)
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -99,35 +117,34 @@ def _track(proc, active=True):
 
 
 # ---------------------------------------------------------------- outils système
-def _extend_path():
-    """Ajoute les emplacements d'installation habituels (winget, Claude Code, Deno)."""
-    extra = [
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links",
-        Path.home() / ".local" / "bin",
-        Path.home() / ".deno" / "bin",
-    ]
-    current = os.environ.get("PATH", "")
-    for p in extra:
-        if p.is_dir() and str(p) not in current:
-            current = str(p) + os.pathsep + current
-    os.environ["PATH"] = current
+def find_claude():
+    """Claude Code, prérequis installé par l'utilisateur : emplacements connus, puis le PATH."""
+    home = Path.home()
+    appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+    for cand in (home / ".local" / "bin" / "claude.exe", appdata / "npm" / "claude.cmd"):
+        if cand.is_file():
+            return str(cand)
+    return shutil.which("claude")
 
 
-_extend_path()
+def find_nvidia_smi():
+    for cand in (SYSTEM32 / "nvidia-smi.exe",
+                 Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe"):
+        if cand.is_file():
+            return str(cand)
+    return None
 
 
-def find_exe(name):
-    return shutil.which(name)
-
-
-def run(cmd, input_text=None, env=None, timeout=None, cwd=None):
-    """Lance un programme externe ; il est arrêté si l'utilisateur annule."""
+def run(cmd, input_text=None, env=None, timeout=None, cwd=None, cancellable=True):
+    """Lance un programme externe ; il est arrêté si l'utilisateur annule l'archivage.
+    cancellable=False : hors archivage (aperçu, détection de la carte), l'annulation ne s'applique pas."""
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         errors="replace", creationflags=NO_WINDOW, env=env, cwd=cwd,
     )
-    _track(proc)
+    if cancellable:
+        _track(proc)
     try:
         out, err = proc.communicate(input_text, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -135,90 +152,81 @@ def run(cmd, input_text=None, env=None, timeout=None, cwd=None):
         proc.communicate()
         raise
     finally:
-        _track(proc, False)
-    check_cancel()
+        if cancellable:
+            _track(proc, False)
+    if cancellable:
+        check_cancel()
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def check_prerequisites():
-    missing = []
-    for exe, label in (("ffmpeg", "ffmpeg"), ("ffprobe", "ffprobe"),
-                       ("deno", "Deno (requis par yt-dlp pour YouTube)"),
-                       ("claude", "Claude Code")):
-        if not find_exe(exe):
-            missing.append(label)
+    missing = [f"{name} (relancez installer.bat)" for name in deps.missing_tools()]
+    if not find_claude():
+        missing.append("Claude Code (à installer vous-même, voir le README)")
     import importlib.util
-    for mod, label in (("yt_dlp", "yt-dlp"), ("faster_whisper", "faster-whisper")):
-        # find_spec ne charge pas le module : une mise à jour de yt-dlp reste prise en compte
-        if importlib.util.find_spec(mod) is None:
-            missing.append(label)
+    if importlib.util.find_spec("faster_whisper") is None:
+        missing.append("faster-whisper (relancez installer.bat)")
     return missing
 
 
-# ---------------------------------------------------------------- mises à jour
-UPDATE_YTDLP_HOURS = 24      # yt-dlp : vérifié une fois par jour
-UPDATE_TOOLS_DAYS = 7        # ffmpeg et Deno : une fois par semaine
-WINGET_NO_UPDATE = (0x8A15002B, -1978335189)   # code winget « aucune mise à jour disponible »
+# ---------------------------------------------------------------- yt-dlp
+def checked_url(url):
+    """Seules les adresses http(s) sont transmises à yt-dlp, toujours après « -- »."""
+    url = (url or "").strip()
+    if not re.match(r"^https?://", url, re.I) or any(c.isspace() or ord(c) < 32 for c in url):
+        raise PipelineError("Adresse invalide : elle doit commencer par http:// ou https://.")
+    return url
 
 
-def _python_console():
-    exe = Path(sys.executable)
-    alt = exe.with_name("python.exe")
-    return str(alt) if exe.name.lower() == "pythonw.exe" and alt.exists() else sys.executable
+def ytdlp_cmd(*args):
+    """Commande yt-dlp isolée : aucune configuration, aucun plugin ni cache de l'utilisateur,
+    ffmpeg et Deno du dossier de l'outil. Jamais de -U : les mises à jour passent par deps.json."""
+    return [str(deps.YTDLP), "--ignore-config", "--no-plugin-dirs",
+            "--cache-dir", str(deps.CACHE / "yt-dlp"),
+            "--ffmpeg-location", str(deps.BIN),
+            "--no-js-runtimes", "--js-runtimes", f"deno:{deps.DENO}",
+            "--no-remote-components", "--no-playlist", "--color", "never", *args]
 
 
-def update_ytdlp(log):
-    py = _python_console()
-    try:
-        p = run([py, "-m", "pip", "install", "--upgrade", "--disable-pip-version-check", "yt-dlp[default]"],
-                timeout=300)
-    except subprocess.TimeoutExpired:
-        log("Mise à jour de yt-dlp : délai dépassé, nouvel essai au prochain lancement.")
-        return False
-    version = run([py, "-c", "import yt_dlp.version as v; print(v.__version__)"]).stdout.strip() or "?"
+def _ytdlp_warnings(text, log):
+    for line in (text or "").splitlines():
+        if line.startswith("WARNING:") and any(k in line for k in ("JavaScript runtime", "SABR", "formats may be missing")):
+            log("Avertissement yt-dlp : " + line[8:].strip())
+
+
+def _ytdlp_error(text):
+    lines = [l for l in (text or "").splitlines() if l.strip()]
+    errors = [l for l in lines if l.startswith("ERROR:")]
+    return (errors or lines or ["yt-dlp a échoué sans message"])[-1]
+
+
+class YtdlpError(Exception):
+    """Erreur renvoyée par yt-dlp (message brut, traduit ensuite par friendly_ytdlp_error)."""
+
+
+def ytdlp_info(url, log=lambda m: None, timeout=300, cancellable=True):
+    """Informations de la vidéo (yt-dlp -J), sous forme de dictionnaire."""
+    p = run(ytdlp_cmd("-J", "--", checked_url(url)), env=deps.tool_env(), timeout=timeout,
+            cancellable=cancellable)
+    _ytdlp_warnings(p.stderr, log)
     if p.returncode != 0:
-        log(f"Mise à jour de yt-dlp impossible (connexion ?). Version actuelle : {version}.")
-        return False
-    if re.search(r"Successfully installed.*yt-dlp", p.stdout or ""):
-        log(f"yt-dlp mis à jour : version {version}.")
-    else:
-        log(f"yt-dlp est à jour (version {version}).")
-    return True
+        raise YtdlpError(_ytdlp_error(p.stderr))
+    try:
+        return json.loads(p.stdout)
+    except json.JSONDecodeError:
+        raise PipelineError("Réponse illisible de yt-dlp.")
 
 
-def update_tools(log):
-    winget = find_exe("winget")
-    if not winget:
-        return False
-    ok = True
-    for pkg, label in (("Gyan.FFmpeg", "ffmpeg"), ("DenoLand.Deno", "Deno")):
-        try:
-            p = run([winget, "upgrade", "-e", "--id", pkg, "--source", "winget", "--silent", "--disable-interactivity",
-                     "--accept-source-agreements", "--accept-package-agreements"], timeout=900)
-        except subprocess.TimeoutExpired:
-            log(f"{label} : délai dépassé.")
-            ok = False
-            continue
-        if p.returncode == 0:
-            log(f"{label} : mis à jour ou déjà à jour.")
-        elif p.returncode in WINGET_NO_UPDATE:
-            log(f"{label} est à jour.")
-        else:
-            log(f"{label} : vérification impossible (code {p.returncode}).")
-            ok = False
-    return ok
-
-
+# ---------------------------------------------------------------- mises à jour
 def run_updates(cfg, log, force=False):
-    import time
-    now = time.time()
-    if force or now - cfg.get("last_ytdlp_update", 0) > UPDATE_YTDLP_HOURS * 3600:
-        if update_ytdlp(log):
-            cfg["last_ytdlp_update"] = now
-    if force or now - cfg.get("last_tools_update", 0) > UPDATE_TOOLS_DAYS * 86400:
-        if update_tools(log):
-            cfg["last_tools_update"] = now
-    save_config(cfg)
+    """Mise à jour des outils selon deps.json. Désactivable (réglage « maj_auto ») ; ne lève jamais."""
+    if not force and not cfg.get("maj_auto", True):
+        return
+    deps.check_for_updates(log, force)
+
+
+def tools_versions():
+    return {n: deps.installed_version(n) for n in ("yt-dlp", "deno", "ffmpeg")}
 
 
 def safe_name(title, limit=80):
@@ -292,22 +300,40 @@ def pick_lang(subs, prefix):
     return prefix if prefix in keys else sorted(keys)[0]
 
 
-def download_manual_subs(ydl, info, lang):
-    formats = info["subtitles"][lang]
-    fmt = next((f for f in formats if f.get("ext") == "vtt"), None) \
-        or next((f for f in formats if f.get("ext") in ("srt", "vtt")), None)
-    if not fmt:
-        return None
-    raw = ydl.urlopen(fmt["url"]).read().decode("utf-8", errors="replace")
-    cues = parse_subtitles(raw)
-    return cues or None
+def download_manual_subs(info, langs, log):
+    """Télécharge les sous-titres manuels demandés ; renvoie {langue: sous-titres}.
+    yt-dlp réutilise les informations déjà lues (--load-info-json) : pas de seconde extraction."""
+    langs = [l for l in langs if l]
+    if not langs:
+        return {}
+    work = Path(tempfile.mkdtemp(prefix="ytfr_subs_"))
+    try:
+        info_file = work / "info.json"
+        info_file.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        p = run(ytdlp_cmd("--load-info-json", str(info_file), "--skip-download", "--write-subs",
+                          "--no-write-auto-subs", "--sub-langs", ",".join(re.escape(l) for l in langs),
+                          "--sub-format", "vtt/srt/best", "-o", str(work / "s.%(ext)s")),
+                env=deps.tool_env(), timeout=300)
+        _ytdlp_warnings(p.stderr, log)
+        out = {}
+        for lang in langs:
+            files = [f for ext in ("vtt", "srt") for f in work.glob(f"s.{lang}.{ext}")]
+            if files:
+                cues = parse_subtitles(files[0].read_text(encoding="utf-8", errors="replace"))
+                if cues:
+                    out[lang] = cues
+        if p.returncode != 0 and len(out) < len(langs):
+            log("  Sous-titres : " + _ytdlp_error(p.stderr))
+        return out
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- Whisper
 def load_audio_16k(path):
     """Décode l'audio en mono 16 kHz via ffmpeg (évite les conflits de version de PyAV)."""
     import numpy as np
-    p = subprocess.run([find_exe("ffmpeg"), "-v", "error", "-i", str(path), "-ac", "1", "-ar", "16000",
+    p = subprocess.run([str(deps.FFMPEG), "-v", "error", "-i", str(path), "-ac", "1", "-ar", "16000",
                         "-f", "s16le", "-"], capture_output=True, creationflags=NO_WINDOW)
     if p.returncode != 0 or not p.stdout:
         raise PipelineError("Lecture audio impossible pour la transcription.")
@@ -319,10 +345,19 @@ MIN_NVIDIA_DRIVER = 528      # pilote minimal pour CUDA 12 sous Windows
 
 
 def _child_env():
-    env = os.environ.copy()
-    env["PYTHONUTF8"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    return env
+    return deps.python_env()
+
+
+def _python_console():
+    exe = Path(sys.executable)
+    alt = exe.with_name("python.exe")
+    return str(alt) if exe.name.lower() == "pythonw.exe" and alt.exists() else sys.executable
+
+
+def _child_cmd(*args):
+    """Processus Python enfant isolé (-I : ni PYTHONPATH, ni site-packages de l'utilisateur).
+    -I ignore aussi PYTHONIOENCODING : -X utf8 garantit une sortie lisible par le parent."""
+    return [_python_console(), "-I", "-X", "utf8", _script_path(), *args]
 
 
 def _script_path():
@@ -330,10 +365,10 @@ def _script_path():
 
 
 def _enable_cuda_dlls():
-    """Rend visibles les DLL NVIDIA installées par pip (cuBLAS, cuDNN)."""
+    """Rend visibles les DLL NVIDIA de l'environnement de l'outil (cuBLAS, cuDNN).
+    Seul le PATH de ce processus est modifié, jamais celui de l'utilisateur ou de la machine."""
     import site
-    bases = list(site.getsitepackages()) + [site.getusersitepackages()]
-    for base in bases:
+    for base in site.getsitepackages():
         for sub in ("cublas", "cudnn"):
             d = Path(base) / "nvidia" / sub / "bin"
             if d.is_dir():
@@ -346,11 +381,12 @@ def _enable_cuda_dlls():
 
 
 def query_nvidia():
-    smi = find_exe("nvidia-smi")
+    smi = find_nvidia_smi()
     if not smi:
         return None
     try:
-        p = run([smi, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"], timeout=20)
+        p = run([smi, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"],
+                timeout=20, cancellable=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     lines = (p.stdout or "").strip().splitlines()
@@ -397,7 +433,7 @@ def probe_gpu(cfg, log, force=False):
     else:
         log(f"Test de la carte graphique {info['name']}...")
         try:
-            p = run([_python_console(), _script_path(), "--probe-cuda"], env=_child_env(), timeout=600)
+            p = run(_child_cmd("--probe-cuda"), env=_child_env(), timeout=600, cancellable=False)
             lines = [l for l in (p.stdout or "").strip().splitlines() if l.startswith("{")]
             data = json.loads(lines[-1]) if lines else {}
             if data.get("ok"):
@@ -423,7 +459,8 @@ def _child_probe():
             raise RuntimeError("CUDA indisponible, bibliothèques NVIDIA absentes ?")
         import numpy as np
         from faster_whisper import WhisperModel
-        model = WhisperModel("small.en", device="cuda", compute_type="int8_float16")
+        model = WhisperModel("small.en", device="cuda", compute_type="int8_float16",
+                             download_root=str(WHISPER_DIR))
         segments, _ = model.transcribe(np.zeros(32000, dtype=np.float32), language="en",
                                        vad_filter=False, beam_size=1)
         list(segments)
@@ -438,7 +475,8 @@ def transcribe_core(wav_path, model_name, device, compute_type, log, progress):
     where = "la carte graphique" if device == "cuda" else "le processeur"
     log(f"Chargement de Whisper {model_name} sur {where} (premier usage : téléchargement du modèle)...")
     kwargs = {"cpu_threads": os.cpu_count() or 4} if device == "cpu" else {}
-    model = WhisperModel(model_name, device=device, compute_type=compute_type, **kwargs)
+    model = WhisperModel(model_name, device=device, compute_type=compute_type,
+                         download_root=str(WHISPER_DIR), **kwargs)
     audio = load_audio_16k(wav_path)
     segments, info = model.transcribe(audio, language="en", beam_size=5,
                                       vad_filter=True, word_timestamps=True)
@@ -496,7 +534,7 @@ def transcribe(wav_path, gpu, use_gpu, log, progress):
         tail = []
         try:
             proc = subprocess.Popen(
-                [_python_console(), _script_path(), "--transcribe-gpu", str(wav_path), model_name, str(out_json)],
+                _child_cmd("--transcribe-gpu", str(wav_path), model_name, str(out_json)),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                 errors="replace", creationflags=NO_WINDOW, env=_child_env())
             _track(proc)
@@ -576,9 +614,10 @@ def _call_claude(claude, prompt_file, workdir, payload):
 
 
 def translate_cues(cues, log, progress):
-    claude = find_exe("claude")
+    claude = find_claude()
     if not claude:
-        raise PipelineError("Claude Code est introuvable. Lancez installer.bat, puis « claude » une fois pour vous connecter.")
+        raise PipelineError("Claude Code est introuvable. Installez-le (voir le README), "
+                            "puis lancez « claude » une fois pour vous connecter.")
     workdir = Path(tempfile.mkdtemp(prefix="ytfr_"))
     prompt_file = workdir / "consignes.txt"
     prompt_file.write_text(SYSTEM_PROMPT, encoding="utf-8")
@@ -625,7 +664,7 @@ def translate_cues(cues, log, progress):
 
 # ---------------------------------------------------------------- ffmpeg
 def video_codecs(path):
-    p = run([find_exe("ffprobe"), "-v", "error", "-show_entries", "stream=codec_type,codec_name",
+    p = run([str(deps.FFPROBE), "-v", "error", "-show_entries", "stream=codec_type,codec_name",
              "-of", "json", str(path)])
     streams = json.loads(p.stdout or "{}").get("streams", [])
     v = next((s["codec_name"] for s in streams if s.get("codec_type") == "video"), None)
@@ -639,7 +678,7 @@ def ensure_h264(src, log):
         return src
     log(f"Réencodage nécessaire (vidéo {v}, audio {a}) : cela peut prendre du temps...")
     dst = src.with_name("source_h264.mp4")
-    cmd = [find_exe("ffmpeg"), "-y", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0"]
+    cmd = [str(deps.FFMPEG), "-y", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0"]
     cmd += ["-c:v", "copy"] if v == "h264" else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
     cmd += ["-c:a", "copy"] if a == "aac" else ["-c:a", "aac", "-b:a", "192k"]
     cmd += [str(dst)]
@@ -651,13 +690,13 @@ def ensure_h264(src, log):
 
 
 def extract_wav(src, wav):
-    p = run([find_exe("ffmpeg"), "-y", "-i", str(src), "-vn", "-map", "0:a:0", "-c:a", "pcm_s16le", str(wav)])
+    p = run([str(deps.FFMPEG), "-y", "-i", str(src), "-vn", "-map", "0:a:0", "-c:a", "pcm_s16le", str(wav)])
     if p.returncode != 0:
         raise PipelineError("Extraction audio impossible : " + p.stderr[-400:])
 
 
 def mux(src, tracks, dst, title, url):
-    cmd = [find_exe("ffmpeg"), "-y", "-i", str(src)]
+    cmd = [str(deps.FFMPEG), "-y", "-i", str(src)]
     for t in tracks:
         cmd += ["-i", str(t["path"])]
     cmd += ["-map", "0:v:0", "-map", "0:a:0"]
@@ -677,24 +716,6 @@ def mux(src, tracks, dst, title, url):
 
 
 # ---------------------------------------------------------------- chaîne complète
-class _YdlLogger:
-    def __init__(self, log):
-        self.log = log
-
-    def debug(self, msg):
-        pass
-
-    def info(self, msg):
-        pass
-
-    def warning(self, msg):
-        if "JavaScript runtime" in msg or "SABR" in msg or "formats may be missing" in msg:
-            self.log("Avertissement yt-dlp : " + msg)
-
-    def error(self, msg):
-        self.log("Erreur yt-dlp : " + msg)
-
-
 YTDLP_ERRORS = [
     (("private video", "this video is private"), "Cette vidéo est privée."),
     (("video unavailable", "has been removed", "no longer available", "account associated"),
@@ -730,7 +751,8 @@ def run_pipeline(url, out_dir, use_gpu, log, step, gpu=None, ask=None):
     CANCEL.clear()
     ctx = {"folder": None, "created": False}
     try:
-        return _run_pipeline(url, out_dir, use_gpu, log, step, gpu, ask, ctx)
+        with deps.GATE.use():           # pas de mise à jour des outils pendant l'archivage
+            return _run_pipeline(url, out_dir, use_gpu, log, step, gpu, ask, ctx)
     except BaseException as e:
         folder = ctx["folder"]
         if folder and folder.exists():
@@ -743,82 +765,99 @@ def run_pipeline(url, out_dir, use_gpu, log, step, gpu=None, ask=None):
         raise
 
 
-def _run_pipeline(url, out_dir, use_gpu, log, step, gpu, ask, ctx):
-    import yt_dlp
+PROGRESS_PREFIX = "YTFR-PROGRESS"
 
+
+def ytdlp_download(url, folder, log, on_progress):
+    """Télécharge la vidéo (yt-dlp.exe) dans folder/source.<ext> ; on_progress(fraction 0..1)."""
+    cmd = ytdlp_cmd("-f", VIDEO_FORMAT, "--merge-output-format", "mp4",
+                    "-o", str(folder / "source.%(ext)s"), "--newline",
+                    "--progress-template", f"download:{PROGRESS_PREFIX} %(progress.downloaded_bytes)s "
+                                           "%(progress.total_bytes)s %(progress.total_bytes_estimate)s",
+                    "--", checked_url(url))
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
+                            env=deps.tool_env())
+    _track(proc)
+    tail = []
+    try:
+        for line in proc.stdout:
+            line = line.rstrip()
+            if line.startswith(PROGRESS_PREFIX):
+                parts = line.split()[1:]
+                try:
+                    done = float(parts[0])
+                    total = next((float(x) for x in parts[1:] if x not in ("NA", "None")), 0)
+                except (ValueError, IndexError):
+                    continue
+                if total:
+                    on_progress(min(done / total, 1.0))
+            elif line.strip():
+                tail = (tail + [line])[-40:]
+        proc.wait()
+    finally:
+        _track(proc, False)
+    check_cancel()
+    output = "\n".join(tail)
+    _ytdlp_warnings(output, log)
+    if proc.returncode != 0:
+        raise YtdlpError(_ytdlp_error(output))
+
+
+def _run_pipeline(url, out_dir, use_gpu, log, step, gpu, ask, ctx):
     def S(n, text, pct):
         check_cancel()
         step(f"Étape {n}/6 · {text}", pct)
 
     missing = check_prerequisites()
     if missing:
-        raise PipelineError("Composants manquants : " + ", ".join(missing) + ". Relancez installer.bat.")
-
-    ffmpeg_dir = str(Path(find_exe("ffmpeg")).parent)
-    base_opts = {"quiet": True, "noprogress": True, "noplaylist": True,
-                 "logger": _YdlLogger(log), "ffmpeg_location": ffmpeg_dir}
+        raise PipelineError("Composants manquants : " + ", ".join(missing) + ".")
+    url = checked_url(url)
 
     # 1. Informations et sous-titres existants
     S(1, "Lecture des informations de la vidéo", 2)
-    with yt_dlp.YoutubeDL(base_opts) as ydl:
-        try:
-            info = ydl.extract_info(url, download=False)
-        except yt_dlp.utils.DownloadError as e:
-            check_cancel()
-            raise PipelineError(friendly_ytdlp_error(e, "Vidéo inaccessible"))
-        if info.get("_type") == "playlist":
-            raise PipelineError("Cette adresse est une playlist. Indiquez l'adresse d'une seule vidéo.")
+    try:
+        info = ytdlp_info(url, log)
+    except YtdlpError as e:
+        check_cancel()
+        raise PipelineError(friendly_ytdlp_error(e, "Vidéo inaccessible"))
+    if info.get("_type") == "playlist":
+        raise PipelineError("Cette adresse est une playlist. Indiquez l'adresse d'une seule vidéo.")
 
-        title = info.get("title") or info.get("id")
-        name = safe_name(title)
-        folder = out_dir / name
-        step(f"Étape 1/6 · {title}", 4)
-        if (folder / f"{name}.mp4").exists() and ask and not ask(
-                f"« {title} » est déjà archivée dans :\n{folder}\n\n"
-                "Voulez-vous la traiter à nouveau et remplacer les fichiers existants ?"):
-            raise PipelineCancelled("deja_archivee")
-        ctx["created"] = not folder.exists()
-        folder.mkdir(parents=True, exist_ok=True)
-        ctx["folder"] = folder
-        log(f"Vidéo : {title}")
-        log(f"Dossier : {folder}")
+    title = info.get("title") or info.get("id")
+    name = safe_name(title)
+    folder = out_dir / name
+    step(f"Étape 1/6 · {title}", 4)
+    if (folder / f"{name}.mp4").exists() and ask and not ask(
+            f"« {title} » est déjà archivée dans :\n{folder}\n\n"
+            "Voulez-vous la traiter à nouveau et remplacer les fichiers existants ?"):
+        raise PipelineCancelled("deja_archivee")
+    ctx["created"] = not folder.exists()
+    folder.mkdir(parents=True, exist_ok=True)
+    ctx["folder"] = folder
+    log(f"Vidéo : {title}")
+    log(f"Dossier : {folder}")
 
-        S(1, "Recherche de sous-titres existants", 6)
-        manual = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat"}
-        fr_lang, en_lang = pick_lang(manual, "fr"), pick_lang(manual, "en")
-        fr_cues = download_manual_subs(ydl, info, fr_lang) if fr_lang else None
-        en_cues = download_manual_subs(ydl, info, en_lang) if en_lang else None
-        log(f"  Sous-titres français manuels : {'oui (' + fr_lang + ')' if fr_cues else 'non'}")
-        log(f"  Sous-titres anglais manuels : {'oui (' + en_lang + ')' if en_cues else 'non'}")
+    S(1, "Recherche de sous-titres existants", 6)
+    manual = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat"}
+    fr_lang, en_lang = pick_lang(manual, "fr"), pick_lang(manual, "en")
+    subs = download_manual_subs(info, [fr_lang, en_lang], log)
+    fr_cues, en_cues = subs.get(fr_lang), subs.get(en_lang)
+    log(f"  Sous-titres français manuels : {'oui (' + fr_lang + ')' if fr_cues else 'non'}")
+    log(f"  Sous-titres anglais manuels : {'oui (' + en_lang + ')' if en_cues else 'non'}")
 
-        lang = (info.get("language") or "").lower()
-        if not fr_cues and not en_cues and lang and not lang.startswith("en"):
-            raise PipelineError(f"La vidéo est en « {lang} » et n'a pas de sous-titres manuels. "
-                                "L'outil ne transcrit que l'anglais.")
+    lang = (info.get("language") or "").lower()
+    if not fr_cues and not en_cues and lang and not lang.startswith("en"):
+        raise PipelineError(f"La vidéo est en « {lang} » et n'a pas de sous-titres manuels. "
+                            "L'outil ne transcrit que l'anglais.")
 
     # 2. Vidéo H.264
     S(2, "Téléchargement de la vidéo", 8)
-
-    def hook(d):
-        check_cancel()
-        if d.get("status") == "downloading":
-            total = d.get("total_bytes") or d.get("total_bytes_estimate")
-            if total:
-                pct = d.get("downloaded_bytes", 0) / total
-                step(f"Étape 2/6 · Téléchargement : {int(pct * 100)} %", 8 + int(pct * 30))
-
-    dl_opts = dict(base_opts, format=VIDEO_FORMAT, merge_output_format="mp4",
-                   outtmpl={"default": str(folder / "source.%(ext)s")}, progress_hooks=[hook])
-    with yt_dlp.YoutubeDL(dl_opts) as ydl:
-        try:
-            ydl.download([url])
-        except PipelineCancelled:
-            raise
-        except Exception as e:
-            check_cancel()
-            if isinstance(e, yt_dlp.utils.DownloadError):
-                raise PipelineError(friendly_ytdlp_error(e, "Téléchargement impossible"))
-            raise
+    try:
+        ytdlp_download(url, folder, log, lambda f: step(f"Étape 2/6 · Téléchargement : {int(f * 100)} %",
+                                                       8 + int(f * 30)))
+    except YtdlpError as e:
+        raise PipelineError(friendly_ytdlp_error(e, "Téléchargement impossible"))
     src = folder / "source.mp4"
     if not src.exists():
         cands = [p for p in folder.glob("source.*") if p.suffix not in (".part", ".ytdl")]
@@ -926,14 +965,13 @@ def is_youtube_url(text):
 def fetch_metadata(url):
     """Titre, chaîne, durée et miniature d'une vidéo, sans la télécharger."""
     import urllib.request
-    import yt_dlp
 
-    opts = {"quiet": True, "noprogress": True, "noplaylist": True, "skip_download": True,
-            "logger": _YdlLogger(lambda m: None)}
-    with yt_dlp.YoutubeDL(opts) as ydl:
+    with deps.GATE.use():               # attend la fin d'une éventuelle mise à jour des outils
+        if deps.missing_tools():
+            raise PipelineError("Aperçu indisponible : outils manquants, relancez installer.bat.")
         try:
-            info = ydl.extract_info(url, download=False, process=False)
-        except yt_dlp.utils.DownloadError as e:
+            info = ytdlp_info(url, timeout=120, cancellable=False)
+        except YtdlpError as e:
             raise PipelineError(friendly_ytdlp_error(e, "Aperçu indisponible"))
     if info.get("_type") == "playlist":
         raise PipelineError("Cette adresse est une playlist. Indiquez l'adresse d'une seule vidéo.")
@@ -966,11 +1004,7 @@ def format_duration(seconds):
 
 
 def ytdlp_version():
-    try:
-        from importlib.metadata import version
-        return version("yt-dlp")
-    except Exception:
-        return "?"
+    return deps.installed_version("yt-dlp")
 
 
 # ---------------------------------------------------------------- historique

@@ -1,0 +1,346 @@
+# -*- coding: utf-8 -*-
+"""
+Archiveur YouTube FR : emplacements et mise à jour des outils externes.
+
+Tout ce que l'outil installe vit dans %LOCALAPPDATA%\\ArchiveurYouTubeFR :
+  bin\\       yt-dlp.exe, deno.exe, ffmpeg.exe, ffprobe.exe, uv.exe, versions.json
+  cache\\     caches de yt-dlp, Deno, uv et des modèles Whisper
+  python\\    Python géré par uv (jamais inscrit dans le registre ni ajouté au PATH)
+  venv\\      environnement Python de l'outil
+  app\\       code de l'outil
+Supprimer ce dossier (et le raccourci du bureau) désinstalle tout.
+
+Les outils sont décrits par deps.json (version, adresse, SHA-256). La vérification
+des mises à jour lit le deps.json de la branche main du dépôt au plus une fois par
+jour, ne télécharge que les composants modifiés, vérifie leur SHA-256, prépare un
+nouveau dossier bin complet puis le substitue à l'ancien d'un seul coup.
+Elle ne lève jamais d'exception : en cas d'échec, les outils en place restent utilisés.
+"""
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shutil
+import threading
+import time
+import urllib.request
+import uuid
+import zipfile
+from pathlib import Path
+
+APP_DIR = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "ArchiveurYouTubeFR"
+BIN = APP_DIR / "bin"
+CACHE = APP_DIR / "cache"
+YTDLP = BIN / "yt-dlp.exe"
+FFMPEG = BIN / "ffmpeg.exe"
+FFPROBE = BIN / "ffprobe.exe"
+DENO = BIN / "deno.exe"
+VERSIONS_FILE = BIN / "versions.json"
+CHECK_FILE = APP_DIR / "derniere-verification-maj.txt"
+
+MANIFEST_URL = "https://raw.githubusercontent.com/G4rv13l/archiveur-youtube-fr/main/deps.json"
+MANIFEST_TIMEOUT = 5         # secondes : hors ligne, le démarrage n'est pas retardé
+DOWNLOAD_TIMEOUT = 30        # secondes sans données avant abandon d'un téléchargement
+CHECK_INTERVAL = 24 * 3600   # au plus une vérification par jour
+
+COMPONENTS = ("yt-dlp", "deno", "ffmpeg", "uv")
+# Sources autorisées : une adresse de deps.json qui n'y figure pas est refusée.
+# Même liste dans scripts/install-deps.ps1 ($AllowedPrefixes).
+ALLOWED_PREFIXES = {
+    "yt-dlp": "https://github.com/yt-dlp/yt-dlp/releases/download/",
+    "deno": "https://github.com/denoland/deno/releases/download/",
+    "ffmpeg": "https://github.com/GyanD/codexffmpeg/releases/download/",
+    "uv": "https://github.com/astral-sh/uv/releases/download/",
+}
+_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]*$")
+_NAME_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*\.exe$")
+
+
+# ---------------------------------------------------------------- accès exclusif à bin
+class _BinGate:
+    """Windows verrouille un exécutable en cours d'utilisation : la mise à jour attend
+    que plus aucun outil ne tourne, et aucun outil ne démarre pendant la mise à jour."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._users = 0
+        self._updating = False
+
+    @contextlib.contextmanager
+    def use(self):
+        with self._cond:
+            while self._updating:
+                self._cond.wait()
+            self._users += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._users -= 1
+                self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def exclusive(self):
+        with self._cond:
+            while self._updating:
+                self._cond.wait()
+            self._updating = True
+            while self._users:
+                self._cond.wait()
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._updating = False
+                self._cond.notify_all()
+
+
+GATE = _BinGate()
+
+
+# ---------------------------------------------------------------- environnement des sous-processus
+def tool_env(extra=None):
+    """Environnement des outils externes : caches dans le dossier de l'outil, rien hérité de Python."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PYTHON")}
+    env.update({
+        "PYTHONUTF8": "1",                  # yt-dlp.exe est un programme Python : sortie en UTF-8
+        "PYTHONIOENCODING": "utf-8",
+        "DENO_DIR": str(CACHE / "deno"),
+        "DENO_NO_UPDATE_CHECK": "1",
+    })
+    if extra:
+        env.update(extra)
+    return env
+
+
+def python_env():
+    """Environnement des processus Python enfants (lancés en plus avec -I)."""
+    env = tool_env()
+    env.pop("DENO_DIR", None)
+    env.pop("DENO_NO_UPDATE_CHECK", None)
+    env["PYTHONNOUSERSITE"] = "1"
+    return env
+
+
+# ---------------------------------------------------------------- versions installées
+def read_installed():
+    """Contenu de bin\\versions.json (écrit avec BOM par PowerShell 5.1, d'où utf-8-sig)."""
+    try:
+        data = json.loads(VERSIONS_FILE.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def installed_version(name):
+    entry = read_installed().get(name)
+    return entry.get("version", "?") if isinstance(entry, dict) else "?"
+
+
+def missing_tools():
+    return [p.name for p in (YTDLP, FFMPEG, FFPROBE, DENO) if not p.is_file()]
+
+
+def last_check_time():
+    try:
+        return float(CHECK_FILE.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def check_due():
+    last = last_check_time()
+    return last is None or not (0 <= time.time() - last < CHECK_INTERVAL)
+
+
+# ---------------------------------------------------------------- manifeste
+def validate_manifest(deps):
+    """Renvoie {nom: composant} ; lève ValueError si le manifeste est incomplet ou suspect."""
+    if not isinstance(deps, dict) or deps.get("schema") != 1:
+        raise ValueError("schéma de deps.json non pris en charge")
+    comps = deps.get("components")
+    if not isinstance(comps, dict):
+        raise ValueError("deps.json sans composants")
+    out = {}
+    for name in COMPONENTS:
+        c = comps.get(name)
+        if not isinstance(c, dict):
+            raise ValueError(f"composant {name} absent")
+        if not _VERSION_RE.match(str(c.get("version", ""))):
+            raise ValueError(f"version invalide pour {name}")
+        if not _SHA_RE.match(str(c.get("sha256", ""))):
+            raise ValueError(f"SHA-256 invalide pour {name}")
+        if not str(c.get("url", "")).startswith(ALLOWED_PREFIXES[name]):
+            raise ValueError(f"adresse non autorisée pour {name} : {c.get('url')}")
+        if c.get("archive") not in ("none", "zip"):
+            raise ValueError(f"type d'archive inconnu pour {name}")
+        files = c.get("files")
+        if not isinstance(files, list) or not files:
+            raise ValueError(f"aucun fichier listé pour {name}")
+        for f in files:
+            path, fname = str(f.get("path", "")), str(f.get("name", ""))
+            if not _NAME_RE.match(fname):
+                raise ValueError(f"nom de fichier invalide : {fname}")
+            parts = re.split(r"[\\/]", path)
+            if not path or ".." in parts or re.match(r"^([A-Za-z]:|[\\/])", path):
+                raise ValueError(f"chemin d'archive invalide : {path}")
+        out[name] = c
+    return out
+
+
+def _changed(name, comp, installed):
+    old = installed.get(name)
+    if not isinstance(old, dict) or old.get("version") != comp["version"] or old.get("sha256") != comp["sha256"]:
+        return True
+    files = old.get("files") or {}
+    return any(not (BIN / f["name"]).is_file() or f["name"] not in files for f in comp["files"])
+
+
+# ---------------------------------------------------------------- téléchargement et vérification
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _download(url, dest):
+    req = urllib.request.Request(url, headers={"User-Agent": "ArchiveurYouTubeFR"})
+    h = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as r, open(dest, "wb") as out:
+        for block in iter(lambda: r.read(1 << 20), b""):
+            h.update(block)
+            out.write(block)
+    return h.hexdigest()
+
+
+def _install_component(name, comp, stage, tmp, log):
+    log(f"  Téléchargement de {name} {comp['version']}…")
+    download = tmp / f"{name}-download"
+    actual = _download(comp["url"], download)
+    if actual != comp["sha256"]:
+        raise ValueError(f"SHA-256 incorrect pour {name} (attendu {comp['sha256']}, obtenu {actual})")
+    hashes = {}
+    if comp["archive"] == "none":
+        name0 = comp["files"][0]["name"]
+        shutil.copyfile(download, stage / name0)
+        hashes[name0] = actual
+    else:
+        with zipfile.ZipFile(download) as z:
+            entries = {i.filename.replace("\\", "/"): i for i in z.infolist()}
+            for f in comp["files"]:
+                info = entries.get(f["path"].replace("\\", "/"))
+                if info is None:
+                    raise ValueError(f"{f['path']} introuvable dans l'archive de {name}")
+                with z.open(info) as src, open(stage / f["name"], "wb") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+                hashes[f["name"]] = _sha256(stage / f["name"])
+    return hashes
+
+
+# ---------------------------------------------------------------- bascule du dossier bin
+def _repair_previous_run():
+    """Un remplacement interrompu a pu laisser bin absent et bin.old-* présent."""
+    if not APP_DIR.is_dir():
+        return
+    olds = sorted(APP_DIR.glob("bin.old-*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not BIN.exists() and olds:
+        olds[0].rename(BIN)
+        olds = olds[1:]
+    for d in olds + list(APP_DIR.glob("bin.new-*")) + list(APP_DIR.glob("tmp-*")):
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _swap(stage, backup):
+    had_bin = BIN.exists()
+    try:
+        if had_bin:
+            BIN.rename(backup)
+        stage.rename(BIN)
+    except OSError:
+        if not BIN.exists() and backup.exists():
+            backup.rename(BIN)
+        raise
+
+
+def _apply(comps, changed, log):
+    tag = uuid.uuid4().hex[:8]
+    stage, tmp, backup = APP_DIR / f"bin.new-{tag}", APP_DIR / f"tmp-{tag}", APP_DIR / f"bin.old-{tag}"
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        _repair_previous_run()
+        # copie complète de bin, puis remplacement des seuls composants modifiés
+        if BIN.is_dir():
+            shutil.copytree(BIN, stage)
+        else:
+            stage.mkdir()
+        tmp.mkdir()
+        versions = read_installed()
+        for name in changed:
+            comp = comps[name]
+            for f in (versions.get(name) or {}).get("files") or {}:
+                if _NAME_RE.match(f):
+                    (stage / f).unlink(missing_ok=True)
+            hashes = _install_component(name, comp, stage, tmp, log)
+            versions[name] = {"version": comp["version"], "sha256": comp["sha256"],
+                              "url": comp["url"], "files": hashes}
+        (stage / "versions.json").write_text(json.dumps(versions, indent=2), encoding="utf-8")
+        _swap(stage, backup)
+    finally:
+        for d in (tmp, stage):
+            shutil.rmtree(d, ignore_errors=True)
+        if BIN.exists():                       # la sauvegarde n'est supprimée que si bin est en place
+            shutil.rmtree(backup, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- point d'entrée
+def check_for_updates(log, force=False):
+    """Vérifie et installe les nouvelles versions des outils. Renvoie True si les outils sont à jour.
+    Ne lève jamais d'exception ; à appeler quand aucun outil n'est en cours d'utilisation."""
+    try:
+        if not force and not check_due():
+            return True
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        CHECK_FILE.write_text(str(time.time()), encoding="ascii")
+        req = urllib.request.Request(MANIFEST_URL, headers={"User-Agent": "ArchiveurYouTubeFR",
+                                                            "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=MANIFEST_TIMEOUT) as r:
+            comps = validate_manifest(json.loads(r.read(1 << 20).decode("utf-8-sig")))
+        installed = read_installed()
+        changed = [n for n in COMPONENTS if _changed(n, comps[n], installed)]
+        if not changed:
+            log("Outils à jour : " + ", ".join(f"{n} {comps[n]['version']}" for n in COMPONENTS) + ".")
+            return True
+        log("Mise à jour des outils : " + ", ".join(
+            f"{n} {installed.get(n, {}).get('version', '—')} → {comps[n]['version']}" for n in changed) + ".")
+        with GATE.exclusive():
+            _apply(comps, changed, log)
+        log("Outils mis à jour.")
+        return True
+    except Exception as e:     # hors ligne, manifeste invalide, fichier verrouillé... : on garde l'existant
+        log(f"Vérification des mises à jour impossible, les outils actuels restent utilisés ({e}).")
+        return False
+
+
+# ---------------------------------------------------------------- reprise des anciens réglages
+OLD_CONFIG_DIR = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "ArchiveurYouTubeFR"
+
+
+def migrate_old_config():
+    """Versions 2.0 et antérieures : réglages, historique et journal dans %APPDATA%."""
+    try:
+        if not OLD_CONFIG_DIR.is_dir() or OLD_CONFIG_DIR.resolve() == APP_DIR.resolve():
+            return
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        for name in ("config.json", "historique.json", "journal.txt"):
+            src, dst = OLD_CONFIG_DIR / name, APP_DIR / name
+            if src.is_file() and not dst.exists():
+                shutil.move(str(src), str(dst))
+        if not any(OLD_CONFIG_DIR.iterdir()):
+            OLD_CONFIG_DIR.rmdir()
+    except OSError:
+        pass
