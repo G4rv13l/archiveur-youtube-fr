@@ -1,4 +1,6 @@
 __pycache__/
 *.pyc
-# créé par installer.ps1 sur chaque poste
+# créé sur chaque poste par les versions 2.0 et antérieures de installer.ps1
 python.txt
+# environnement local éventuel (uv sync dans le dépôt)
+.venv/

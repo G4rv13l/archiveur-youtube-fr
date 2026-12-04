@@ -1,0 +1,35 @@
+# Dépendances Python de l'Archiveur YouTube FR.
+# Installées par uv dans %LOCALAPPDATA%\ArchiveurYouTubeFR\venv, jamais dans un Python existant.
+# uv.lock fixe la version exacte et le SHA-256 de chaque paquet : après toute modification ici,
+# régénérer le verrou (voir CLAUDE.md, « Dépendances et isolement »).
+
+[project]
+name = "archiveur-youtube-fr"
+version = "2.1.0"
+description = "Archive une vidéo YouTube avec des sous-titres français"
+requires-python = "==3.12.*"
+dependencies = [
+    # transcription ; ctranslate2 et cuDNN doivent rester appariés (ctranslate2 4.9.1 <-> cuDNN 9.10.2.21)
+    "faster-whisper==1.2.1",
+    "ctranslate2==4.9.1",
+    # interface : seul PySide6-Essentials est utile (voir override-dependencies)
+    "PySide6-Essentials==6.12.1",
+    "PySide6-Fluent-Widgets==1.11.3",
+    "PySideSix-Frameless-Window==0.8.2",
+    "darkdetect==0.8.0",
+    "pywin32==312",
+]
+
+[project.optional-dependencies]
+# bibliothèques CUDA, installées seulement si une carte NVIDIA est détectée
+gpu = [
+    "nvidia-cublas-cu12==12.9.2.10",
+    "nvidia-cudnn-cu12==9.10.2.21",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
+# PySide6-Fluent-Widgets réclame le PySide6 complet (WebEngine, Addons : environ 460 Mo de plus) :
+# on l'écarte, PySide6-Essentials fournit tout ce que l'interface utilise.
+override-dependencies = ["pyside6 ; sys_platform == 'never'"]
