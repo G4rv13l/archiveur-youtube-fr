@@ -47,7 +47,8 @@ Ces règles s'appliquent à toute modification :
   pendant qu'un outil est utilisé (`ytfr_deps.GATE`) : tout appel à un outil de `bin` passe par `GATE.use()`.
 - **Veille yt-dlp** : `.github/workflows/maj-yt-dlp.yml` (chaque jour) lance `scripts/update_ytdlp_pin.py`, qui retient
   la version stable publiée depuis au moins 7 jours, vérifie le SHA-256 contre `SHA2-256SUMS` et l'empreinte GitHub,
-  puis ouvre une pull request modifiant seulement l'entrée yt-dlp de `deps.json`. Actions épinglées par SHA de commit.
+  puis ouvre une issue contenant la modification de l'entrée yt-dlp de `deps.json` (le workflow ne modifie
+  jamais le dépôt). Actions épinglées par SHA de commit.
 - **Processus Python enfants** : lancés avec `-I` et `ytfr_deps.python_env()` (ni `PYTHONPATH` ni site-packages
   de l'utilisateur). Le raccourci lance `venv\Scripts\pythonw.exe -I app\ytfr.pyw`.
 - **Prérequis de l'utilisateur** : Claude Code, installé par l'utilisateur lui-même ; l'outil le cherche dans

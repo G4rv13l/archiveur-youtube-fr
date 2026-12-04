@@ -99,7 +99,7 @@ L'installateur applique le même choix : il télécharge `small.en` (464 Mo), te
 - La vérification n'a jamais lieu pendant un archivage.
 - « Rechercher » dans **Paramètres › Mises à jour** force une vérification, utile si YouTube refuse un téléchargement.
 - Pour désactiver la vérification automatique : **Paramètres › Mises à jour › Vérifier automatiquement au démarrage**. Le bouton « Rechercher » reste disponible.
-- Côté dépôt, une GitHub Action surveille chaque jour les versions de yt-dlp : une version publiée depuis au moins 7 jours, dont l'empreinte SHA-256 est vérifiée, fait l'objet d'une pull request qui met à jour `deps.json`.
+- Côté dépôt, une GitHub Action surveille chaque jour les versions de yt-dlp : une version publiée depuis au moins 7 jours, dont l'empreinte SHA-256 est vérifiée, fait l'objet d'une issue indiquant la modification à apporter à `deps.json`.
 - Les mises à jour de l'outil lui-même (et de ses paquets Python) passent par une nouvelle version dans Releases, à installer avec `installer.bat`.
 - Claude Code se met à jour tout seul.
 

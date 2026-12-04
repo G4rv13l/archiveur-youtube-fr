@@ -1,6 +1,7 @@
 # Surveille les releases de yt-dlp. Quand une version stable est publiée depuis au moins 7 jours,
-# vérifie le SHA-256 de yt-dlp.exe contre SHA2-256SUMS et ouvre une pull request modifiant deps.json.
-# Une fois la pull request fusionnée, les installations la reçoivent par la vérification quotidienne.
+# vérifie le SHA-256 de yt-dlp.exe contre SHA2-256SUMS et ouvre une issue avec la modification de
+# deps.json à appliquer. Une fois la modification sur main, les installations la reçoivent par la
+# vérification quotidienne. Le workflow ne modifie jamais le dépôt (lecture seule + issues).
 name: Mise à jour de yt-dlp
 
 on:
@@ -9,8 +10,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+  issues: write
 
 concurrency:
   group: maj-yt-dlp
@@ -31,27 +32,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/update_ytdlp_pin.py
 
-      - name: Ouvrir une pull request
+      - name: Ouvrir une issue
         if: steps.maj.outputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.maj.outputs.version }}
         run: |
-          branch="maj/yt-dlp-$VERSION"
-          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
-            echo "La branche $branch existe déjà : pull request déjà proposée."
+          title="yt-dlp $VERSION disponible"
+          if gh issue list --state all --search "\"$title\" in:title" --json title --jq '.[].title' | grep -Fxq "$title"; then
+            echo "Une issue « $title » existe déjà."
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git add deps.json
-          git commit -m "yt-dlp $VERSION"
-          git push origin "$branch"
-          gh pr create --base main --head "$branch" \
-            --title "yt-dlp $VERSION" \
-            --body "Version stable publiée depuis au moins 7 jours. SHA-256 de \`yt-dlp.exe\` vérifié contre \`SHA2-256SUMS\` de la release et contre l'empreinte GitHub. Seule l'entrée yt-dlp de \`deps.json\` change.
-
-          Avant de fusionner : lancer \`scripts\\install-deps.ps1\` puis un archivage de test.
-
-          Release : https://github.com/yt-dlp/yt-dlp/releases/tag/$VERSION"
+          {
+            echo "La version stable **$VERSION** de yt-dlp est publiée depuis au moins 7 jours."
+            echo "Le SHA-256 de \`yt-dlp.exe\` a été vérifié contre \`SHA2-256SUMS\` de la release et contre l'empreinte GitHub."
+            echo
+            echo "Modification à appliquer à \`deps.json\` (seule l'entrée yt-dlp change) :"
+            echo
+            echo '```diff'
+            git diff -- deps.json
+            echo '```'
+            echo
+            echo "Avant de pousser sur main : lancer \`scripts\install-deps.ps1\` puis un archivage de test."
+            echo
+            echo "Release : https://github.com/yt-dlp/yt-dlp/releases/tag/$VERSION"
+          } > corps.md
+          gh issue create --title "$title" --body-file corps.md
