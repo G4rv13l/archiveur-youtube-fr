@@ -47,6 +47,7 @@ if sys.stderr is None:
 os.environ["HF_HOME"] = str(deps.CACHE / "huggingface")
 os.environ.pop("HF_HUB_OFFLINE", None)
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+os.environ.setdefault("HF_HUB_VERBOSITY", "error")    # avertissements du serveur (« set a HF_TOKEN ») sans objet
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ["HF_HUB_DISABLE_XET"] = "1"          # transfert Xet : blocages sans fin constatés
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")

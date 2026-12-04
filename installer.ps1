@@ -110,6 +110,7 @@ $pyw = Join-Path $Venv "Scripts\pythonw.exe"
 # ---- 4. Modèles Whisper, dans le cache de l'outil
 $env:HF_HOME = Join-Path $Root "cache\huggingface"
 $env:HF_HUB_DISABLE_TELEMETRY = "1"
+$env:HF_HUB_VERBOSITY = "error"                # sans cela, le serveur fait afficher « set a HF_TOKEN » : inutile, modèles publics
 $env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"    # sans mode développeur, Windows refuse les liens : sans gravité
 Remove-Item Env:HF_HUB_OFFLINE -ErrorAction SilentlyContinue
 # Téléchargement HTTP classique (reprise possible), délai réseau de 60 s ; le transfert « Xet »
